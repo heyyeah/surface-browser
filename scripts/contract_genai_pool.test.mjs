@@ -20,7 +20,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-import { startServer, startMockFal } from "./contract_helpers.mjs";
+import { startServer, startMockFal, queryLogEvents } from "./contract_helpers.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_ROOT = path.resolve(here, "..");
@@ -146,12 +146,7 @@ function poolEntryForAddress(address) {
 }
 
 function genAiLogEvents(server) {
-  return fs.readFileSync(server.queryLogPath, "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line))
-    .filter((entry) => String(entry.event).startsWith("genai."));
+  return queryLogEvents(server, "genai.");
 }
 
 // Generate a batch and return the item whose bytes ARE the baked base image.
@@ -197,7 +192,7 @@ test("a warm pool fills the batch and buys only the fresh quota", async () => {
     assert.equal(variations.length, COUNT, "the sphere gets a full batch");
 
     const spent = await providerImages(mock) - before;
-    const event = genAiLogEvents(server).filter((entry) => entry.event === "genai.complete").at(-1);
+    const event = (await genAiLogEvents(server)).filter((entry) => entry.event === "genai.complete").at(-1);
     assert.equal(event.fresh, spent, "the provider was called exactly once per fresh image");
     assert.ok(event.pooled >= 2, `expected most of the batch from the pool, got ${event.pooled}`);
     assert.equal(event.pooled + event.fresh, COUNT);
@@ -282,7 +277,7 @@ test("a cold pool still returns a full batch, and pays for all of it", async () 
     assert.equal(status, 200);
     assert.equal(json.items.length, COUNT, "a short pool does not mean a short batch");
     assert.equal(await providerImages(mock), COUNT);
-    const event = genAiLogEvents(server).at(-1);
+    const event = (await genAiLogEvents(server)).at(-1);
     assert.equal(event.pooled, undefined, "no pool answered, so nothing to report");
   });
 });
@@ -304,7 +299,7 @@ test("a provider outage falls back to pooled images rather than gaps", async () 
     for (const item of variations) {
       assert.ok(poolEntryForAddress(await contentAddress(server, item)), "every slot came from the pack");
     }
-    const events = genAiLogEvents(server);
+    const events = await genAiLogEvents(server);
     assert.ok(events.some((entry) => entry.event === "genai.pooled"), "the outage is still in the log");
   }, { MOCK_FAL_FAIL_AFTER: "0" });
 });
@@ -332,7 +327,7 @@ test("an outage part-way through a sync batch charges only the images it bought"
       assert.equal(outage.status, 200);
       assert.equal(outage.json.items.length, 1);
       assert.equal(await used(), 1);
-      const pooled = genAiLogEvents(server).filter((entry) => entry.event === "genai.pooled");
+      const pooled = (await genAiLogEvents(server)).filter((entry) => entry.event === "genai.pooled");
       assert.equal(pooled.length, 2);
       assert.ok(pooled.every((entry) => entry.async === false), "sync requests are logged as sync");
     }, { MOCK_FAL_FAIL_AFTER: "1" });
@@ -355,7 +350,7 @@ test("the async job path pools too, and reports done", async () => {
     assert.equal(variations.length, COUNT);
 
     const spent = await providerImages(mock) - before;
-    const event = genAiLogEvents(server).filter((entry) => entry.event === "genai.complete").at(-1);
+    const event = (await genAiLogEvents(server)).filter((entry) => entry.event === "genai.complete").at(-1);
     assert.equal(event.async, true);
     assert.equal(event.fresh, spent);
     assert.ok(event.pooled >= 2);
@@ -431,7 +426,7 @@ test("a batch the pool covers is served at once while the generator is busy, and
     for (const item of variations) {
       assert.ok(poolEntryForAddress(await contentAddress(server, item)), "every slot came from the pack");
     }
-    const event = genAiLogEvents(server).filter((entry) => entry.event === "genai.complete" && entry.pooled === COUNT).at(-1);
+    const event = (await genAiLogEvents(server)).filter((entry) => entry.event === "genai.complete" && entry.pooled === COUNT).at(-1);
     assert.ok(event, "logged as a fully pooled batch");
     assert.equal(event.fresh, 0);
     // Only the busy job's own calls may land in this window.
@@ -466,7 +461,7 @@ test("pool off is exactly today's behaviour", async () => {
     assert.equal(json.items.length, COUNT);
     assert.equal(await providerImages(mock), COUNT, "every image is bought when there is no pool");
     assert.doesNotMatch(server.stdout(), /GenAI pool/, "an unconfigured pool says nothing at boot");
-    const event = genAiLogEvents(server).at(-1);
+    const event = (await genAiLogEvents(server)).at(-1);
     assert.equal(event.pooled, undefined);
   } finally {
     await server.stop();
@@ -754,7 +749,7 @@ test("suppression survives a restart, and lives outside the pack", async () => {
     let events = [];
     for (let attempt = 0; attempt < 40 && !events.length; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 50));
-      events = fs.existsSync(server.queryLogPath) ? genAiLogEvents(server) : [];
+      events = fs.existsSync(server.queryLogPath) ? await genAiLogEvents(server) : [];
     }
     assert.equal(events.at(-1).pooled, undefined, "a deleted member was still drawn");
   });

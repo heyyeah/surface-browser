@@ -68,6 +68,24 @@ export async function waitForTcp(port, timeoutMs = 8000) {
   throw new Error(`nothing listening on port ${port} within ${timeoutMs}ms`);
 }
 
+// The server appends to its query log asynchronously, after the response, so a
+// read straight after a request can miss the newest lines. Waits until at least
+// `atLeast` matching events are there and the file has stopped growing.
+export async function queryLogEvents(server, prefix = "", atLeast = 0, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  let size = -1;
+  for (;;) {
+    const text = fs.existsSync(server.queryLogPath) ? fs.readFileSync(server.queryLogPath, "utf8") : "";
+    const events = text.split("\n").filter(Boolean).map((line) => JSON.parse(line))
+      .filter((entry) => String(entry.event).startsWith(prefix));
+    if ((events.length >= atLeast && text.length === size) || Date.now() > deadline) {
+      return events;
+    }
+    size = text.length;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 export function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }

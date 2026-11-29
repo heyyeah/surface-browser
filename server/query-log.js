@@ -51,18 +51,16 @@ export function logApiQuery(eventType, details = {}) {
   const line = JSON.stringify(entry);
   console.info(`[Surface Browser API query] ${line}`);
 
+  // Synchronous so the line is on disk, in order, before the response leaves: an
+  // async append could trail the response and land out of order with its
+  // neighbours. A line is a few hundred bytes, written once per API call.
   const filePath = getApiQueryLogFilePath();
-  fs.mkdir(path.dirname(filePath), { recursive: true }, (mkdirErr) => {
-    if (mkdirErr) {
-      console.warn(`Could not prepare API query log directory: ${mkdirErr.message}`);
-      return;
-    }
-    fs.appendFile(filePath, `${line}\n`, (writeErr) => {
-      if (writeErr) {
-        console.warn(`Could not write API query log: ${writeErr.message}`);
-      }
-    });
-  });
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.appendFileSync(filePath, `${line}\n`);
+  } catch (err) {
+    console.warn(`Could not write API query log: ${err.message}`);
+  }
 }
 
 export function genAiQueryLogDetails({ provider = getGenAiProvider(), prompt = "", count = null, sourceRecord = null } = {}) {

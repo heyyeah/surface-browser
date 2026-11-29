@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 
-import { startServer, startMockFal } from "./contract_helpers.mjs";
+import { startServer, startMockFal, queryLogEvents } from "./contract_helpers.mjs";
 import { buildPoolKey } from "../server/genai-pool.js";
 
 // A GENAI_PROMPT bookmark in shared/bookmark-presets.js.
@@ -101,21 +101,8 @@ function kept(growDir) {
   return Object.entries(manifest?.keys || {}).flatMap(([key, entry]) => entry.members.map((member) => ({ key, entry, member })));
 }
 
-// The server appends to the query log asynchronously, after the response, so
-// a read straight after a request can miss the newest lines.
-async function logEvents(server, prefix, atLeast = 1) {
-  const read = () => (fs.existsSync(server.queryLogPath)
-    ? fs.readFileSync(server.queryLogPath, "utf8").trim().split("\n").filter(Boolean)
-      .map((line) => JSON.parse(line))
-      .filter((entry) => String(entry.event).startsWith(prefix))
-    : []);
-  const deadline = Date.now() + 2000;
-  let events = read();
-  while (events.length < atLeast && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    events = read();
-  }
-  return events;
+function logEvents(server, prefix, atLeast = 1) {
+  return queryLogEvents(server, prefix, atLeast);
 }
 
 function variationsOf(json, source) {

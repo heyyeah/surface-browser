@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { startServer, startMockSdapi, startMockFal } from "./contract_helpers.mjs";
+import { startServer, startMockSdapi, startMockFal, queryLogEvents } from "./contract_helpers.mjs";
 
 async function withA1111(extraEnv, fn, mockEnv = {}) {
   const mock = await startMockSdapi(mockEnv);
@@ -232,11 +232,7 @@ test("/api/genai generate: logs provider settings and duration", async () => {
     });
     assert.equal(res.status, 200);
 
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const lines = fs.readFileSync(server.queryLogPath, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
+    const lines = await queryLogEvents(server, "genai.", 1);
     const entry = lines.find((line) => line.event === "genai.complete" && line.prompt === "log probe");
     assert.ok(entry, "genai.complete log entry recorded");
     assert.equal(entry.provider, "a1111");
