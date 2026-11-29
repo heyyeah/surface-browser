@@ -235,9 +235,10 @@ test("a small SVG that would render for half a minute is stopped at the deadline
   // in-process before the render moved to a child that is killed.
   const uses = '<use href="#r"/>'.repeat(128);
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><defs><filter id="f" x="-50%" y="-50%" width="200%" height="200%"><feTurbulence baseFrequency="0.05" numOctaves="10"/><feGaussianBlur stdDeviation="40"/></filter><rect id="r" width="1024" height="1024" filter="url(#f)"/></defs>${uses}</svg>`;
+  // A short kill so the test is quick; the render alone would run ~30 s.
   const startedAt = Date.now();
-  await assert.rejects(rasterizeSvg(Buffer.from(svg), 1024), /too long/);
-  assert.ok(Date.now() - startedAt < 9_000, `took ${Date.now() - startedAt} ms`);
+  await assert.rejects(rasterizeSvg(Buffer.from(svg), 1024, { killMs: 1_500 }), /too long/);
+  assert.ok(Date.now() - startedAt < 4_000, `took ${Date.now() - startedAt} ms`);
 });
 
 test("garbage, truncated and empty bodies are passed through, not thrown on", async () => {
@@ -344,7 +345,7 @@ test("a hostile SVG is sanitised off the main thread", async () => {
     last = now;
   }, 10);
   try {
-    await rasterizeSvg(svg).catch(() => null);
+    await rasterizeSvg(svg, undefined, { killMs: 1_500 }).catch(() => null);
   } finally {
     clearInterval(ticker);
   }

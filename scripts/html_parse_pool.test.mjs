@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HtmlParseError, parseHtmlForImagesOffThread } from "../server/html-parse-pool.js";
+// The pool reads its deadline at import; 3 s in production, shorter here.
+process.env.HTML_PARSE_DEADLINE_MS = "1000";
+const { HtmlParseError, parseHtmlForImagesOffThread } = await import("../server/html-parse-pool.js");
 
 test("a page is parsed off the main thread", async () => {
   const html = '<title>T</title><a href="/a"><img src="/i.jpg" width="300" height="200"></a>';

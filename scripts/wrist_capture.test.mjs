@@ -40,12 +40,6 @@ test("the right wrist is Help, Capture, Exit VR — in that order", () => {
   assert.deepEqual(WRIST_SYSTEM_ROW_IDS, ["help", "capture", "exit"]);
 });
 
-test("Settings is gone from the wrist", () => {
-  // Its only action (the info/status-footer toggle) lives on the world panel's
-  // "Show info" cell, which is the sole route.
-  assert.ok(!WRIST_SYSTEM_ROW_IDS.includes("settings"));
-});
-
 test("Exit VR is the only hold row, and Capture is not one", () => {
   assert.equal(WRIST_SYSTEM_HOLD_ROW_ID, "exit");
   assert.notEqual(WRIST_SYSTEM_HOLD_ROW_ID, "capture");

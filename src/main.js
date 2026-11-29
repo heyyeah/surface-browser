@@ -87,6 +87,10 @@ import {
   endShiftDragIfShiftReleased,
   recordAltRollEvent,
   isAltRollActive,
+  recordDepthPivotEvent,
+  isDepthPivotStrokeActive,
+  endDepthPivotIfModifierReleased,
+  applyDepthPivotHold,
   applyShiftDragInput,
   recordDesktopPointerEvent,
   applyDesktopPointerSphereInput,
@@ -136,6 +140,7 @@ import {
 } from "./passthrough.js";
 import { startXrDiagnostics, updateXrDiagnostics , logXrEvent } from "./xr-diag.js";
 import { prewarmServerSttPermission } from "./voice.js";
+import { depthRequested, adjustDepthStrength } from "./depth.js";
 import {
   setStatus,
   configureDebugUi,
@@ -1019,6 +1024,7 @@ function renderFrame() {
   applyTouchSphereInput(dt);
   applyDesktopPointerSphereInput(dt);
   applyShiftDragInput();
+  applyDepthPivotHold();
   stepSphereOnboarding(dt);
   // The trackpad pinch is stepped per frame because a wheel stream has no end
   // event: its release is a timeout only a frame can notice. The wheel listener
@@ -1307,7 +1313,8 @@ await loadFavourites({ enabled: bootCapabilities?.settings?.enabled !== false })
 await configureApiCapabilities(bootCapabilities);
 
 const startupParams = new URLSearchParams(window.location.search);
-const startupAutoQuery = startupParams.get("auto");
+// Top-level only, like the requests below.
+const startupAutoQuery = window.top === window.self ? startupParams.get("auto") : null;
 if (startupAutoQuery) {
   state.autoGalleryMode = true;
   urlInput.value = startupAutoQuery;
@@ -1320,7 +1327,8 @@ renderStartPanel();
 const startupRequest = [["url", "url"], ["search", "image_search"], ["prompt", "genai"]]
   .map(([param, mode]) => ({ mode, query: (startupParams.get(param) || "").trim() }))
   .find((request) => request.query);
-if (startupRequest && !startupAutoQuery && window.top === window.self) {
+const startupRequestStarted = Boolean(startupRequest && !startupAutoQuery && window.top === window.self);
+if (startupRequestStarted) {
   setActiveOmnibarMode(startupRequest.mode);
   urlInput.value = startupRequest.query;
   hideStartPanel();
@@ -1408,6 +1416,12 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     const next = clamp(Number(speedInput.value) + (event.key === "ArrowUp" ? 2 : -2), 4, 45);
     speedInput.value = String(next);
+    return;
+  }
+  // Depth spike: [ and ] change the relief of the selected sphere image.
+  if ((event.key === "[" || event.key === "]") && depthRequested() && document.activeElement !== urlInput) {
+    event.preventDefault();
+    setStatus(`Depth ${adjustDepthStrength(event.key === "]" ? 1 : -1).toFixed(2)}`, true);
     return;
   }
   const stateKey = keyStateKeyForEvent(event);
@@ -1534,6 +1548,27 @@ canvas.addEventListener("pointermove", (event) => recordAltRollEvent(event, "mov
 canvas.addEventListener("pointerup", (event) => recordAltRollEvent(event, "up"));
 canvas.addEventListener("pointercancel", (event) => recordAltRollEvent(event, "cancel"));
 
+// --- Depth spike: Cmd/Ctrl + drag tilts the selected image (input.js) ---------
+canvas.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || !isDesktopSpherePointer(event) || !recordDepthPivotEvent(event, "down")) {
+    return;
+  }
+  if (canvas.setPointerCapture) {
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // A pointer that ended between the event and this call.
+    }
+  }
+  event.preventDefault();
+});
+canvas.addEventListener("pointermove", (event) => recordDepthPivotEvent(event, "move"));
+canvas.addEventListener("pointerup", (event) => recordDepthPivotEvent(event, "up"));
+canvas.addEventListener("pointercancel", (event) => recordDepthPivotEvent(event, "cancel"));
+canvas.addEventListener("lostpointercapture", (event) => recordDepthPivotEvent(event, "cancel"));
+window.addEventListener("keyup", endDepthPivotIfModifierReleased);
+window.addEventListener("blur", () => endDepthPivotIfModifierReleased({}));
+
 // --- The desktop pointer path ------------------------------------------------
 //
 // The mouse twin of the touch listeners below: they only record, and every
@@ -1544,7 +1579,7 @@ canvas.addEventListener("pointercancel", (event) => recordAltRollEvent(event, "c
 // Shift is excluded: shift+drag is handled separately and must not also start
 // this drag. Not named handleDesktopPointer(), which is the DEV bridge above.
 function recordDesktopSpherePointer(event, type) {
-  if (!isDesktopSpherePointer(event) || event.shiftKey || isAltRollActive()) {
+  if (!isDesktopSpherePointer(event) || event.shiftKey || isAltRollActive() || isDepthPivotStrokeActive()) {
     return;
   }
   recordDesktopPointerEvent(event, type);
@@ -1556,6 +1591,7 @@ canvas.addEventListener("pointerdown", (event) => {
     || !isDesktopSpherePointer(event)
     || event.shiftKey
     || event.altKey
+    || isDepthPivotStrokeActive()
     || renderer.xr.isPresenting
     || state.appState !== AppState.INSIDE_SPHERE
     || isPanelVisible()
@@ -1680,7 +1716,8 @@ state.fpsAccumulatorStart = performance.now();
 void updateVrButtonAvailability();
 setupWebGlContextRecovery();
 rebuildTunnel();
-if (state.currentQuery) {
+// A start-up request is already loading; this is for ?auto= only.
+if (state.currentQuery && !startupRequestStarted) {
   void loadAndExtractUrl({ query: state.currentQuery });
 }
 renderer.setAnimationLoop(renderFrame);

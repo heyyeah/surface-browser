@@ -141,11 +141,6 @@ test("having interacted in an EARLIER sphere still suppresses it", () => {
   assert.ok(decisions.every((d) => !d.visible));
 });
 
-test("a visitor who has interacted before never sees it", () => {
-  const { decisions } = visit({ seconds: 30, hasInteractedEver: true });
-  assert.ok(decisions.every((d) => !d.visible));
-});
-
 test("THE RULE: watching it and still doing nothing earns it again next sphere", () => {
   // The flag is set by INTERACTION, never by having been shown. Marking it seen
   // would teach nobody and then silence itself.

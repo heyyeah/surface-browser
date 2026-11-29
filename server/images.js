@@ -309,7 +309,8 @@ export function sanitizeSvg(text) {
 // sharp's own timeout is only checked between tiles, and a few KB of <use>d filters
 // made one tile take 30 s while holding a libuv thread the whole server shares. The
 // sanitiser's lazy regexes are quadratic on unclosed tags, so it must not run here.
-export async function rasterizeSvg(buffer, maxEdgePx = PROXY_IMAGE_MAX_EDGE_PX) {
+// `killMs` is for tests: the real deadline is SVG_RENDER_KILL_MS.
+export async function rasterizeSvg(buffer, maxEdgePx = PROXY_IMAGE_MAX_EDGE_PX, { killMs = SVG_RENDER_KILL_MS } = {}) {
   if (buffer.length > SVG_MAX_BYTES) {
     throw new ImageFormatError("SVG is too large");
   }
@@ -329,7 +330,7 @@ export async function rasterizeSvg(buffer, maxEdgePx = PROXY_IMAGE_MAX_EDGE_PX) 
         resolve(png);
       }
     };
-    const timer = setTimeout(() => finish(new ImageFormatError("SVG took too long to draw")), SVG_RENDER_KILL_MS);
+    const timer = setTimeout(() => finish(new ImageFormatError("SVG took too long to draw")), killMs);
     child.once("message", (reply) => {
       if (reply?.png) {
         finish(null, Buffer.from(reply.png));

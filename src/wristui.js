@@ -139,29 +139,6 @@ const WRIST_QUAD_OFFSET_ULNAR_M = 0.012;
 // Knob: hard to reach -> raise toward +0.020; panel gets in the way over the
 // hand -> lower.
 const WRIST_QUAD_OFFSET_DISTAL_M = 0.010;
-// The same offset for a CONTROLLER. There is no palm to turn toward the face and
-// no fingertip to poke with, so the panel hangs off the grip, facing the head, and
-// is selected by the other controller's ray.
-//
-// It runs along the grip's own BACKWARD axis (grip space points -Z the way the
-// controller points, so +Z is back toward the visitor), over the hand and forearm
-// rather than up into the view. Taken from the GRIP POSE, not the head: a
-// head-relative "behind" would swim across the controller as the visitor turns.
-// The panel's orientation is normal at the head, up levelled against world up
-// (readControllerFrame).
-//
-// Clearance: the vendored controller models reach 80.1 mm (Quest 3), 73.6 mm
-// (Quest 2) and 84.6 mm (Pico 4) along +Z in grip space. The panel is 110 mm tall,
-// so in the worst orientation (controller across the view, back axis in the
-// panel's plane) a centre at 160 mm leaves the near edge 105 mm out, 20 mm clear
-// of the tallest.
-// Knob: panel clips into the controller -> raise; drifts up the forearm -> lower.
-//
-// Currently unreachable: updatePanel() refuses a controller frame outright, so
-// nothing below this line runs in controller mode (the callouts in
-// controller-callouts.js replaced it). It is kept so that removing one
-// `if (hf.controller)` guard restores it exactly.
-const CONTROLLER_QUAD_OFFSET_BACK_M = 0.16;
 // Roll about the quad's own normal. 0 keeps "up" pointing at the fingers (watch
 // convention: 12 o'clock is distal); +-90 turns the panel across the forearm.
 const WRIST_QUAD_ROLL_DEG = 0;
@@ -444,10 +421,6 @@ function createHandFrame(handedness) {
     distal: new THREE.Vector3(),
     radial: new THREE.Vector3(),
     palmNormal: new THREE.Vector3(),
-    // CONTROLLERS ONLY: the grip's backward axis (+Z, the reverse of where the
-    // controller points), which the panel hangs off. A wrist has no use for it; its
-    // panel slides along the forearm instead.
-    back: new THREE.Vector3(),
     // Head-relative directions, for the summon test and the facing blend.
     toHand: new THREE.Vector3(),
     toHead: new THREE.Vector3(),
@@ -457,8 +430,7 @@ function createHandFrame(handedness) {
     posed: false,
     fingertipTracked: false,
     // This source is a CONTROLLER, not a hand of any kind (articulated or the jointless
-    // `meta-fixed-hand` fallback). It changes where the panel hangs and nothing else;
-    // see readControllerFrame().
+    // `meta-fixed-hand` fallback). Its panel is hidden (updatePanel()).
     controller: false,
     // When this hand stopped being tracked (null while it is). Freeze-on-approach is
     // the only reader: it must tell the self-occlusion dropout of poking your own wrist
@@ -482,7 +454,6 @@ const _gripQuaternion = new THREE.Quaternion();
 const _gripScale = new THREE.Vector3();
 const _gripMatrix = new THREE.Matrix4();
 const _fingertipLocal = new THREE.Vector3();
-const WORLD_UP = Object.freeze(new THREE.Vector3(0, 1, 0));
 const _quadUp = new THREE.Vector3();
 const _quadRight = new THREE.Vector3();
 const _basis = new THREE.Matrix4();
@@ -1080,62 +1051,15 @@ function readWristFrameFromGrip(hf, frame, referenceSpace) {
   return true;
 }
 
-// Anchor frame for a CONTROLLER. Not a wrist frame in disguise: there is no palm,
-// so nothing asks the visitor to turn one toward their face. The quad's normal
-// points at the head and its up is world up, so the panel reads level however the
-// controller is rolled, and `hf.wrist` is the grip centroid itself, which both
-// summon tiers measure off.
-//
-// gripSpace, not targetRaySpace: grip is where the hand is, target-ray is where it
-// points, and this is a place to hang UI rather than an aim. readGripPose() falls
-// back to targetRaySpace when a runtime reports no grip.
-//
-// `back` is the axis the panel hangs off (CONTROLLER_QUAD_OFFSET_BACK_M); the distal
-// axis is world up and is only the quad's own up here. Every consumer downstream
-// (summon, pin offset, freeze, draw) is unchanged.
-function readControllerFrame(hf, frame, referenceSpace) {
-  if (!readGripPose(hf.source, frame, referenceSpace)) {
-    return false;
-  }
-  hf.wrist.copy(_gripPosition);
-  // +Z out of the grip: the reverse of where the controller points, i.e. back over the
-  // hand toward the visitor.
-  hf.back.set(0, 0, 1).applyQuaternion(_gripQuaternion);
-  if (hf.back.lengthSq() < 1e-8) {
-    return false;
-  }
-  hf.back.normalize();
-  hf.palmNormal.copy(_headPosition).sub(hf.wrist);
-  if (hf.palmNormal.lengthSq() < 1e-8) {
-    return false;
-  }
-  hf.palmNormal.normalize();
-  // World up flattened against the normal. Degenerate only when the head is directly
-  // above or below the controller, where there is no level "up" and the panel is
-  // edge-on anyway.
-  hf.distal.copy(WORLD_UP).addScaledVector(hf.palmNormal, -WORLD_UP.dot(hf.palmNormal));
-  if (hf.distal.lengthSq() < 1e-8) {
-    return false;
-  }
-  hf.distal.normalize();
-  hf.radial.crossVectors(hf.distal, hf.palmNormal);
-  if (hf.radial.lengthSq() < 1e-8) {
-    return false;
-  }
-  hf.radial.normalize();
-  if (hf.handedness !== "left") {
-    hf.radial.negate();
-  }
-  return true;
-}
-
 // Builds the wrist frame from joint positions. Deriving the palm normal from
 // geometry rather than the wrist quaternion keeps the offsets meaningful whatever a
 // runtime does with its joint axes; the only handedness-dependent term is the sign,
 // known from the input source.
 function readWristFrame(hf, frame, referenceSpace) {
   if (hf.controller) {
-    return readControllerFrame(hf, frame, referenceSpace);
+    // No panel on a controller. Only "tracked" matters: it drives the dropout
+    // clock (untrackedSinceMs) a hand inherits when Meta's multimodal mode swaps it in.
+    return readGripPose(hf.source, frame, referenceSpace);
   }
   const hand = hf.source.hand;
   if (!hand) {
@@ -1270,13 +1194,7 @@ function computePanelCentre(hf, layout, out) {
     .copy(hf.wrist)
     .addScaledVector(hf.palmNormal, WRIST_QUAD_OFFSET_PALM_M)
     .addScaledVector(hf.radial, -WRIST_QUAD_OFFSET_ULNAR_M);
-  // Two different axes, not one number with two meanings: a wrist panel slides along
-  // the forearm, a controller panel sits back behind the hardware.
-  if (hf.controller) {
-    out.addScaledVector(hf.back, CONTROLLER_QUAD_OFFSET_BACK_M);
-  } else {
-    out.addScaledVector(hf.distal, WRIST_QUAD_OFFSET_DISTAL_M);
-  }
+  out.addScaledVector(hf.distal, WRIST_QUAD_OFFSET_DISTAL_M);
 
   // Plane geometry faces +Z, so the quad's normal is the palm normal and its up runs
   // along the forearm toward the fingers.

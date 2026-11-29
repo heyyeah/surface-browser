@@ -26,10 +26,6 @@ import {
   nearestPokeTarget,
   DEFAULT_WRIST_PANEL_HAND
 } from "../src/wrist-poke.js";
-import {
-  createRayHoldState,
-  updateRayHoldState
-} from "../src/xr-ray-sources.js";
 
 const EXIT_INDEX = 2;
 const CONTACT_M = 0.010;
@@ -475,142 +471,6 @@ test("a ray between two rows selects neither", () => {
   assert.ok(inGap.approachM > 1e-6, "the padding between rows is not a target");
 });
 
-// --- Controller anchor -------------------------------------------------------
-// Hand tracking is off by default on a Quest 2, so a controller-only visitor is
-// the common case. The pose maths needs a live XR frame; the clearance the panel
-// is placed with is arithmetic on two constants.
-
-async function controllerGeometry() {
-  const g = await wristGeometry();
-  const src = await wristSource();
-  const match = src.match(/const CONTROLLER_QUAD_OFFSET_BACK_M = (-?[0-9.]+);/);
-  assert.ok(match, "CONTROLLER_QUAD_OFFSET_BACK_M is missing or no longer a literal");
-  return { ...g, backM: Number(match[1]) };
-}
-
-// How far a vendored controller model reaches along one grip-space axis, from the
-// GLB's own accessor bounds with every node transform applied. Measured rather
-// than quoted: hand-taken numbers are easily short by tens of millimetres, which
-// shows up as a menu buried in a controller.
-async function modelExtentM(glbPath, axis) {
-  const fs = await import("node:fs");
-  const buf = fs.readFileSync(glbPath);
-  const gltf = JSON.parse(buf.subarray(20, 20 + buf.readUInt32LE(12)).toString("utf8"));
-  const compose = (node) => {
-    if (node.matrix) return node.matrix.slice();
-    const [tx, ty, tz] = node.translation || [0, 0, 0];
-    const [x, y, z, w] = node.rotation || [0, 0, 0, 1];
-    const s = node.scale || [1, 1, 1];
-    const x2 = x + x, y2 = y + y, z2 = z + z;
-    const xx = x * x2, xy = x * y2, xz = x * z2;
-    const yy = y * y2, yz = y * z2, zz = z * z2;
-    const wx = w * x2, wy = w * y2, wz = w * z2;
-    return [
-      (1 - (yy + zz)) * s[0], (xy + wz) * s[0], (xz - wy) * s[0], 0,
-      (xy - wz) * s[1], (1 - (xx + zz)) * s[1], (yz + wx) * s[1], 0,
-      (xz + wy) * s[2], (yz - wx) * s[2], (1 - (xx + yy)) * s[2], 0,
-      tx, ty, tz, 1
-    ];
-  };
-  const multiply = (a, b) => {
-    const out = new Array(16).fill(0);
-    for (let c = 0; c < 4; c += 1) {
-      for (let r = 0; r < 4; r += 1) {
-        for (let k = 0; k < 4; k += 1) out[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
-      }
-    }
-    return out;
-  };
-  let extent = -Infinity;
-  const visit = (index, parent) => {
-    const node = gltf.nodes[index];
-    const m = multiply(parent, compose(node));
-    if (node.mesh !== undefined) {
-      for (const prim of gltf.meshes[node.mesh].primitives) {
-        const acc = gltf.accessors[prim.attributes.POSITION];
-        if (!acc?.min || !acc?.max) continue;
-        // Every corner of the accessor's own box, through this node's world
-        // matrix: a rotated node's max corner is not the box's max corner.
-        for (let i = 0; i < 8; i += 1) {
-          const p = [
-            (i & 1) ? acc.max[0] : acc.min[0],
-            (i & 2) ? acc.max[1] : acc.min[1],
-            (i & 4) ? acc.max[2] : acc.min[2]
-          ];
-          const v = m[axis] * p[0] + m[4 + axis] * p[1] + m[8 + axis] * p[2] + m[12 + axis];
-          if (v > extent) extent = v;
-        }
-      }
-    }
-    for (const child of node.children || []) visit(child, m);
-  };
-  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-  for (const index of gltf.scenes[gltf.scene || 0].nodes) visit(index, identity);
-  return extent;
-}
-
-async function controllerModelPaths() {
-  const fs = await import("node:fs");
-  const path = await import("node:path");
-  const { fileURLToPath } = await import("node:url");
-  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const dir = path.join(root, "public", "webxr-assets", "profiles");
-  const paths = [];
-  for (const profile of fs.readdirSync(dir)) {
-    // The hand mesh is not a controller and is not what the panel clears.
-    if (profile === "generic-hand" || !fs.statSync(path.join(dir, profile)).isDirectory()) continue;
-    for (const hand of ["left.glb", "right.glb"]) paths.push(path.join(dir, profile, hand));
-  }
-  assert.ok(paths.length >= 6, "the vendored controller profiles are missing");
-  return paths;
-}
-
-test("the controller panel sits clear of every vendored model, not inside one", async () => {
-  const g = await controllerGeometry();
-  let deepest = 0;
-  for (const glb of await controllerModelPaths()) {
-    // +Z in grip space: back toward the visitor, the axis the panel hangs off.
-    deepest = Math.max(deepest, await modelExtentM(glb, 2));
-  }
-  // Worst orientation — the controller held across the view, which puts the
-  // back axis in the panel's own plane, so the panel reaches half its height
-  // toward the hardware. In the ordinary aiming pose the panel is nearly
-  // perpendicular to this axis and the whole offset is clearance.
-  const nearEdgeM = g.backM - (g.heightM / 2);
-  assert.ok(
-    nearEdgeM > deepest,
-    `the panel clears the deepest model (${nearEdgeM.toFixed(3)} m vs ${deepest.toFixed(3)} m)`
-  );
-  // ...and still reads as belonging to the hand holding it rather than as a
-  // second world panel hanging in the air.
-  assert.ok(g.backM < 0.25, `but stays with the controller (${g.backM.toFixed(3)} m)`);
-});
-
-test("behind is taken from the grip, not from the head", async () => {
-  const src = await wristSource();
-  // A head-relative "behind" would swim across the controller every time the
-  // visitor turned. Grip -Z is where the controller points, so +Z is behind it.
-  assert.match(src, /hf\.back\.set\(0, 0, 1\)\.applyQuaternion\(_gripQuaternion\)/);
-  assert.match(src, /addScaledVector\(hf\.back, CONTROLLER_QUAD_OFFSET_BACK_M\)/);
-  // The panel still faces the head and still levels its up against world up —
-  // moving it must not cost readability.
-  assert.match(src, /hf\.palmNormal\.copy\(_headPosition\)\.sub\(hf\.wrist\)/);
-  assert.match(src, /hf\.distal\.copy\(WORLD_UP\)/);
-});
-
-test("the controller offset is its own axis, not the wrist's forearm slide", async () => {
-  const g = await controllerGeometry();
-  // The wrist panel slides along the forearm; the controller panel sits back
-  // behind the hardware. Sharing the number would put the panel inside it.
-  assert.ok(g.backM > g.centreDistalM * 5, "the two offsets are independent numbers");
-});
-
-test("the two-tier summon rule is untouched by the move", async () => {
-  const src = await wristSource();
-  assert.match(src, /const WRIST_SUMMON_VIEW_MAX_ANGLE_DEG = 50;/);
-  assert.match(src, /const WRIST_SUMMON_FOCUS_MAX_ANGLE_DEG = 15;/);
-});
-
 // --- Solid back face ---------------------------------------------------------
 // The panel shows whichever way the arm is turned, so a visitor WILL meet its
 // back; it must not be the menu mirrored and read through the balls of their own
@@ -730,71 +590,9 @@ test("the pump copies each slot's targets and every slot hovers its own hit", as
 // --- Exit VR from a controller ray -------------------------------------------
 // The Exit row is hold-to-activate, and the ray path activates through a single
 // one-shot call, an EDGE, which can never complete a hold. The ray therefore gets
-// the world panel's own ray hold machine, timed off the trigger LEVEL.
-//
-// The machine itself is covered in panel_exit_hold.test.mjs; what matters here is
-// the SCOPE, which has to be the panel rather than the kind of surface, because
-// there are two wrist panels and the mirror setting can move Exit between them.
-
-const RAY_FRAME_S = 1 / 72;
-
-function rayStep(state, { slot = 0, edge = false, scope = "right", dtS = RAY_FRAME_S } = {}) {
-  const engaged = [false, false];
-  const armed = [false, false];
-  if (slot >= 0) {
-    engaged[slot] = true;
-    armed[slot] = edge;
-  }
-  return updateRayHoldState(state, { engaged, armed, scope, dtS, holdSeconds: HOLD_S });
-}
-
-function rayHoldFor(state, seconds, opts = {}) {
-  let fires = 0;
-  let next = rayStep(state, { ...opts, edge: true });
-  fires += next.fired && !state.fired ? 1 : 0;
-  let current = next;
-  for (let i = 0; i < Math.ceil(seconds / RAY_FRAME_S); i += 1) {
-    next = rayStep(current, opts);
-    fires += next.fired && !current.fired ? 1 : 0;
-    current = next;
-  }
-  return { state: current, fires };
-}
-
-test("a trigger tap on the wrist Exit row is not an exit", () => {
-  let state = rayStep(createRayHoldState(), { edge: true });
-  state = rayStep(state);
-  assert.equal(state.fired, false);
-  const released = rayStep(state, { slot: -1 });
-  assert.equal(released.fired, false);
-  assert.equal(released.elapsedS, 0);
-});
-
-test("holding the trigger on the wrist Exit row exits exactly once", () => {
-  const { state, fires } = rayHoldFor(createRayHoldState(), HOLD_S);
-  assert.equal(state.fired, true);
-  assert.equal(fires, 1);
-});
-
-test("the ray leaving the wrist panel cancels the hold", () => {
-  // The pump only reports a slot while its ray is ON the row, so a ray that
-  // drifts off — or a controller that disconnects — arrives here as silence.
-  const { state } = rayHoldFor(createRayHoldState(), 1.0);
-  const off = rayStep(state, { slot: -1 });
-  assert.equal(off.elapsedS, 0);
-  assert.equal(off.fired, false);
-});
-
-test("a hold on one wrist cannot be finished on the other", () => {
-  // `?wrist=` mirrors the pair, so the Exit row can move to the opposite arm
-  // under a trigger that never came up. Scoping by panel is what stops the
-  // in-flight hold finishing on a row that is now GenAI.
-  const { state } = rayHoldFor(createRayHoldState(), 1.4, { scope: "right" });
-  assert.ok(state.progress > 0.9);
-  const swapped = rayStep(state, { scope: "left" });
-  assert.equal(swapped.elapsedS, 0);
-  assert.equal(swapped.fired, false);
-});
+// the world panel's own ray hold machine (panel_exit_hold.test.mjs), timed off the
+// trigger LEVEL and scoped by panel, because the mirror setting can move Exit
+// between the two wrists.
 
 test("the wrist ray hold is wired to the trigger level, the panel and the same duration", async () => {
   const wrist = await wristSource();

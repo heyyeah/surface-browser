@@ -62,12 +62,20 @@ function selectAvailable(inSphere, panelOpen) {
   return inSphere || panelOpen;
 }
 
-function leftCallouts({ inSphere, captureEnabled, genaiEnabled, panelOpen }) {
+// Depth spike: while the right grip holds a pivot, the left stick tilts the image.
+function leftStickLabel(inSphere, pivotActive) {
+  if (!inSphere) {
+    return "callout.speed";
+  }
+  return pivotActive ? "callout.tiltImage" : "callout.zoomRoll";
+}
+
+function leftCallouts({ inSphere, captureEnabled, genaiEnabled, panelOpen, pivotActive }) {
   return [
     entry(
       "left-stick-axes", THUMBSTICK, TIER_PRIMARY,
       inSphere ? GLYPH_FOUR_WAY : GLYPH_UP_DOWN,
-      inSphere ? "callout.zoomRoll" : "callout.speed"
+      leftStickLabel(inSphere, pivotActive)
     ),
     // X is the menu: the lower, more reachable button.
     entry("left-x", "x-button", TIER_PRIMARY, ICON_MENU, "callout.menu", true, false, true),
@@ -94,7 +102,7 @@ function leftCallouts({ inSphere, captureEnabled, genaiEnabled, panelOpen }) {
 
 // RIGHT. Four-way inside the sphere (yaw/pitch); in the tunnel this stick drives
 // speed on axis Y like the left one.
-function rightCallouts({ inSphere, panelOpen }) {
+function rightCallouts({ inSphere, panelOpen, depthPivot }) {
   return [
     entry(
       "right-stick-axes", THUMBSTICK, TIER_PRIMARY,
@@ -111,7 +119,8 @@ function rightCallouts({ inSphere, panelOpen }) {
     // Sphere-only, and a toggle rather than a navigation: the grip is the most
     // accidentally-pressed button on a Touch controller.
     entry(
-      "right-grip", SQUEEZE, TIER_PRIMARY, ICON_PAUSE, "callout.pauseRotation",
+      "right-grip", SQUEEZE, TIER_PRIMARY, ICON_PAUSE,
+      depthPivot ? "callout.pauseOrTilt" : "callout.pauseRotation",
       inSphere
     )
   ];
@@ -125,15 +134,17 @@ function resolveControllerCallouts({
   appState,
   captureEnabled = false,
   genaiEnabled = false,
-  panelOpen = false
+  panelOpen = false,
+  depthPivot = false,
+  pivotActive = false
 } = {}) {
   if (handedness !== "left" && handedness !== "right") {
     return [];
   }
   const inSphere = appState === APP_STATE_INSIDE_SPHERE;
   const all = handedness === "left"
-    ? leftCallouts({ inSphere, captureEnabled, genaiEnabled, panelOpen })
-    : rightCallouts({ inSphere, panelOpen });
+    ? leftCallouts({ inSphere, captureEnabled, genaiEnabled, panelOpen, pivotActive })
+    : rightCallouts({ inSphere, panelOpen, depthPivot });
   return all.filter((item) => item.available);
 }
 
@@ -144,11 +155,14 @@ function controllerCalloutKey({
   appState,
   captureEnabled = false,
   genaiEnabled = false,
-  panelOpen = false
+  panelOpen = false,
+  depthPivot = false,
+  pivotActive = false
 } = {}) {
   const inSphere = appState === APP_STATE_INSIDE_SPHERE ? "s" : "t";
   return `${handedness || "?"}|${inSphere}`
-    + `|${captureEnabled ? "c" : "-"}|${genaiEnabled ? "g" : "-"}|${panelOpen ? "o" : "-"}`;
+    + `|${captureEnabled ? "c" : "-"}|${genaiEnabled ? "g" : "-"}|${panelOpen ? "o" : "-"}`
+    + `|${depthPivot ? "d" : "-"}|${pivotActive ? "p" : "-"}`;
 }
 
 export {

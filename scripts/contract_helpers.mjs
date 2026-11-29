@@ -154,6 +154,8 @@ async function startServerOnce(env) {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     NODE_ENV: "test",
+    // Never the developer's running depth sidecar.
+    DEPTH_URL: "",
     IMAGE_SEARCH_PROVIDER: "",
     IMAGE_SEARCH_ENDPOINT: "",
     SERPER_API_KEY: "",
@@ -185,6 +187,9 @@ async function startServerOnce(env) {
     SETTINGS_TOKEN: "",
     SETTINGS_FILE_PATH: settingsPath,
     LOG_API_QUERIES_FILE: queryLogPath,
+    // Not the checkout's spend-state.json: a dev server's real counts for today
+    // would fill a test's daily cap.
+    SPEND_STATE_PATH: path.join(settingsDir, "spend-state.json"),
     GENAI_IMAGE_DIR_PATH: generatedImagesDir,
     ...env,
     PORT: String(port)

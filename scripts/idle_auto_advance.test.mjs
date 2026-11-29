@@ -223,14 +223,6 @@ test("only a hop that would SPEND is ever suspended", () => {
     "the free leash must be much longer, or it is the same guard twice");
 });
 
-test("a disabled timeout still reports the resume edge", () => {
-  // That is what lets a free hop clear a suspension left over from a paid one,
-  // rather than stranding the sphere with a stale status line.
-  const resumed = stepAutoAdvanceIdle({ nowMs: 1000, lastInputMs: 0, timeoutMs: 0, suspended: true });
-  assert.equal(resumed.suspended, false);
-  assert.equal(resumed.justResumed, true);
-});
-
 test("the pause names what actually paused", () => {
   // A pause warning must not read "GenAI failed: Paused — no activity" on a plain
   // web page: the footer must not route every warning through the provider-failure

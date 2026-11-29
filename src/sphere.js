@@ -53,6 +53,17 @@ import { setStatus, sphereIdentityForItem, isStatusFooterEnabled } from "./ui.js
 import { t } from "./i18n.js";
 import { getRingVectorsAtIndex, setTunnelClipPlane, setTunnelRenderState } from "./tunnel.js";
 import { buildCurvedPlaneGeometry } from "./curved-plane-geometry.js";
+import {
+  depthRequested,
+  dropQueuedLocalDepth,
+  requestDepth,
+  getDepthTexture,
+  getDepthStrength,
+  addDepthToMaterial,
+  setDepthUniforms
+} from "./depth.js";
+import { depthGrid, parsePxPerQuad } from "./depth-strength.js";
+import { depthPivot, pivotEnabled } from "./depth-pivot.js";
 import { shortSourceLabel } from "./tunnel-progress.js";
 import { genAiAddressText } from "./navigation.js";
 import { genAiBatchCount } from "./settings.js";
@@ -84,6 +95,11 @@ const SPHERE_PANEL_MAX_ARC = 8.6;
 const SPHERE_PANEL_MIN_HEIGHT = 4.1;
 const SPHERE_PANEL_MAX_HEIGHT = 7.2;
 const SPHERE_PANEL_CURVE_SEGMENTS = 32;
+// Depth spike (?depth=): only the selected panel gets a dense mesh, sized from its
+// image (?depthpx=), built when its relief starts and dropped when it fades out.
+const SPHERE_DEPTH_PX_PER_QUAD = parsePxPerQuad(globalThis.location?.search || "");
+// Relief eases in over about this long when an image becomes the selected one.
+const SPHERE_DEPTH_EASE_SECONDS = 0.5;
 // Selection-marker prominence. Base opacity keeps linked panels more prominent
 // than unlinked; the pulse layers a brief, decaying scale-pop and opacity flash
 // whenever the gaze selection changes, so a flip reads as motion. Driven off
@@ -247,14 +263,37 @@ function smootherstep(t) {
   return clamped * clamped * clamped * (clamped * ((clamped * 6) - 15) + 10);
 }
 
-function buildSpherePanelGeometry(radius, layout, border = false) {
+function buildSpherePanelGeometry(radius, layout, border = false, grid = null) {
   const pad = border ? SPHERE_PANEL_BORDER_PAD : 0;
   return buildCurvedPlaneGeometry({
     radius,
     arcLength: layout.arcLength + pad,
     height: layout.height + pad,
-    segments: SPHERE_PANEL_CURVE_SEGMENTS
+    segments: grid ? grid.cols : SPHERE_PANEL_CURVE_SEGMENTS,
+    rows: grid ? grid.rows : 1
   });
+}
+
+// Swap the image mesh between the flat strip and a dense relief grid. The key
+// includes the layout so an aspect change (applySpherePanelLayout) rebuilds it.
+function setSpherePanelDepthMesh(panel, dense) {
+  let key = "";
+  let grid = null;
+  if (dense) {
+    const image = panel.material.map?.image;
+    grid = depthGrid(
+      image?.naturalWidth || image?.width,
+      image?.naturalHeight || image?.height,
+      SPHERE_DEPTH_PX_PER_QUAD
+    );
+    key = `${grid.cols}x${grid.rows}@${panel.layoutAspect}`;
+  }
+  if ((panel.depthMeshKey || "") === key) {
+    return;
+  }
+  panel.mesh.geometry.dispose();
+  panel.mesh.geometry = buildSpherePanelGeometry(panel.radius, panel.layout, false, grid);
+  panel.depthMeshKey = key;
 }
 
 function applySpherePanelLayout(panel, width, height) {
@@ -265,6 +304,7 @@ function applySpherePanelLayout(panel, width, height) {
 
   panel.mesh.geometry.dispose();
   panel.mesh.geometry = buildSpherePanelGeometry(panel.radius, layout);
+  panel.depthMeshKey = "";
   panel.borderMesh.geometry.dispose();
   panel.borderMesh.geometry = buildSpherePanelGeometry(panel.radius, layout, true);
   panel.layout = layout;
@@ -596,6 +636,7 @@ function spawnSphereFromExtractedItems() {
       depthWrite: false,
       depthTest: true
     });
+    const depthUniforms = depthRequested() ? addDepthToMaterial(material) : null;
     const mesh = new THREE.Mesh(geometry, material);
     mesh.visible = false;
     mesh.renderOrder = (SPHERE_IMAGE_COUNT - i) * 10;
@@ -634,7 +675,10 @@ function spawnSphereFromExtractedItems() {
       itemIndex,
       layoutAspect: panelLayout.aspect,
       ready: false,
-      textureRequestId: 0
+      textureRequestId: 0,
+      depthUniforms,
+      depthTexture: null,
+      depthMix: 0
     });
 
     loadSpherePanelTexture(spherePanels[spherePanels.length - 1], item, itemIndex);
@@ -692,6 +736,12 @@ function loadSpherePanelTexture(panel, item, itemIndex) {
   panel.mesh.visible = false;
   panel.borderMesh.visible = false;
   panel.ready = false;
+  if (panel.depthUniforms) {
+    panel.depthTexture = null;
+    panel.depthMix = 0;
+    setDepthUniforms(panel.depthUniforms, null, 0);
+    requestDepth(item.imageUrl, { priority: true });
+  }
 
   const proxyUrl = item.imageUrl.startsWith("data:image/") || item.imageUrl.startsWith("/")
     ? item.imageUrl
@@ -1810,6 +1860,89 @@ function updateSphereAnimation(dt, isInsideSphere, transitionProgress = 1, isExi
   if (isInsideSphere) {
     updateSphereSelectionTint(dt);
   }
+  updateSphereDepth(dt, isInsideSphere);
+  updateSpherePivot(dt, isInsideSphere);
+}
+
+// Depth spike: only the selected image gets relief; it eases in and out so a
+// gaze change does not pop. A panel keeps the map it is fading out with.
+function updateSphereDepth(dt, isInsideSphere) {
+  if (!depthRequested()) {
+    return;
+  }
+  const step = dt / SPHERE_DEPTH_EASE_SECONDS;
+  for (let i = 0; i < spherePanels.length; i += 1) {
+    const panel = spherePanels[i];
+    const map = panel.ready ? getDepthTexture(panel.imageUrl) : null;
+    const selected = isInsideSphere && i === state.sphereSelectedIndex;
+    if (selected && panel.ready && !map) {
+      // Selected first: moves its queued map to the front (a no-op once loading).
+      requestDepth(panel.imageUrl, { priority: true });
+    }
+    const wanted = selected && map;
+    if (wanted) {
+      panel.depthTexture = map;
+    }
+    panel.depthMix = clamp(panel.depthMix + (wanted ? step : -step), 0, 1);
+    if (panel.depthMix === 0) {
+      panel.depthTexture = null;
+    }
+    setSpherePanelDepthMesh(panel, panel.depthMix > 0);
+    const eased = smoothstep(panel.depthMix);
+    const side = panel.depthMix > 0 ? spherePanelViewSide(panel) : 1;
+    setDepthUniforms(panel.depthUniforms, panel.depthTexture, side * getDepthStrength() * panel.radius * eased);
+  }
+}
+
+// Panel normals point at the sphere's centre, so relief comes towards a viewer
+// inside. From outside (the camera beyond the panel), push the other way, or the
+// image reads as a mould of itself. Local centre (0, radius, 0), normal -Y.
+const _depthSideCamera = new THREE.Vector3();
+const _depthSideCentre = new THREE.Vector3();
+const _depthSideNormal = new THREE.Vector3();
+function spherePanelViewSide(panel) {
+  const mesh = panel.mesh;
+  mesh.updateWorldMatrix(true, false);
+  _depthSideCentre.set(0, panel.radius, 0).applyMatrix4(mesh.matrixWorld);
+  _depthSideNormal.set(0, -1, 0).transformDirection(mesh.matrixWorld);
+  getActiveCamera().getWorldPosition(_depthSideCamera);
+  return _depthSideCamera.sub(_depthSideCentre).dot(_depthSideNormal) >= 0 ? 1 : -1;
+}
+
+function updateSpherePivot(dt, isInsideSphere) {
+  if (!pivotEnabled()) {
+    return;
+  }
+  const tilt = depthPivot.step(dt, {
+    inSphere: isInsideSphere,
+    selectedIndex: state.sphereSelectedIndex,
+    xrPresenting: renderer.xr.isPresenting
+  });
+  for (let i = 0; i < spherePanels.length; i += 1) {
+    const selected = i === state.sphereSelectedIndex;
+    setSpherePanelTilt(spherePanels[i], selected ? tilt.yaw : 0, selected ? tilt.pitch : 0);
+  }
+}
+
+// Pivot: turn the image mesh about its own centre, (0, radius, 0) in panel space
+// (buildCurvedPlaneGeometry: x across, z up, the viewer at the origin). The
+// border and caption are children, so they tilt with it.
+const _tiltEuler = new THREE.Euler(0, 0, 0, "ZXY");
+const _tiltCentre = new THREE.Vector3();
+const _tiltTurned = new THREE.Vector3();
+function setSpherePanelTilt(panel, yaw, pitch) {
+  if (panel.tiltYaw === yaw && panel.tiltPitch === pitch) {
+    return;
+  }
+  panel.tiltYaw = yaw;
+  panel.tiltPitch = pitch;
+  // +yaw sends the right edge away (about z); +pitch sends the top edge away,
+  // which is a negative turn about x.
+  _tiltEuler.set(-pitch, 0, yaw);
+  panel.mesh.quaternion.setFromEuler(_tiltEuler);
+  _tiltCentre.set(0, panel.radius, 0);
+  _tiltTurned.copy(_tiltCentre).applyQuaternion(panel.mesh.quaternion);
+  panel.mesh.position.copy(_tiltCentre).sub(_tiltTurned);
 }
 
 function startSphereExit({
@@ -1819,6 +1952,7 @@ function startSphereExit({
     return;
   }
   state.appState = AppState.EXITING_SPHERE;
+  dropQueuedLocalDepth();
   state.sphereExitSteersToSelection = steerToSelection;
   state.sphereExitTargetRing = state.currentRingFloat + SPHERE_EXIT_DISTANCE_RINGS;
   state.sphereExitStartRing = state.currentRingFloat;

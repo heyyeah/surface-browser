@@ -668,18 +668,6 @@ test("Capture fires the ONE existing screenshot path, not a second one", async (
   );
 });
 
-test("the wrist no longer fires the world panel's statusFooter action", async () => {
-  const fs = await import("node:fs");
-  const path = await import("node:path");
-  const { fileURLToPath } = await import("node:url");
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const wristui = fs.readFileSync(path.join(here, "..", "src", "wristui.js"), "utf8");
-  assert.ok(
-    !/runPanelAction\(/.test(wristui),
-    "the info/footer toggle lives on the world panel's own 'Show info' cell now"
-  );
-});
-
 test("an explicitly chosen mode overrides the start-favourites shortcut", async () => {
   // The MAIN panel must not draw the same start-favourites list the IDLE panel
   // draws, or a correct promote looks like nothing happened. The override has to

@@ -136,23 +136,6 @@ test("the redraw key tracks every input that changes a label", () => {
   assert.equal(key, controllerCalloutKey({ ...base }));
 });
 
-// The glance is a reading of the hardware in front of you; a mark that does
-// nothing competes with four that do.
-test("the glance drops what does nothing, Help keeps it dimmed", () => {
-  const tunnel = resolveControllerCallouts({
-    handedness: "right", appState: TUNNEL, genaiEnabled: true
-  });
-  assert.equal(tunnel.find((item) => item.id === "right-grip"), undefined,
-    "pause rotation is sphere-only, so it is not on the tunnel glance");
-  assert.ok(tunnel.every((item) => item.available), "nothing on the glance is inert");
-
-  const sphere = resolveControllerCallouts({
-    handedness: "right", appState: SPHERE, genaiEnabled: true
-  });
-  assert.ok(sphere.some((item) => item.id === "right-grip"), "and it is back in the sphere");
-
-});
-
 test("the tunnel glance is four marks, the sphere five", () => {
   for (const handedness of ["left", "right"]) {
     // With a panel up, so this stays a test about the GRIP rather than about
@@ -193,11 +176,6 @@ test("select is on the glance only where something is selectable", () => {
 
 });
 
-test("opening a panel changes the redraw key", () => {
-  const base = { handedness: "right", appState: TUNNEL };
-  assert.notEqual(controllerCalloutKey(base), controllerCalloutKey({ ...base, panelOpen: true }));
-});
-
 // Only A, B, X and Y carry a moulded letter, and their marks are nudged in off
 // the cap so it stays readable under them.
 test("the lettered buttons are the only ones flagged for an inset", () => {
@@ -220,4 +198,20 @@ test("the trigger says what it does once you are in the sphere", () => {
     const tunnel = byId(resolveControllerCallouts({ handedness, appState: TUNNEL, panelOpen: true }));
     assert.equal(tunnel.get(`${handedness}-trigger`).labelKey, "callout.select");
   }
+});
+
+test("depth spike: the right grip says tap/hold and the held pivot relabels the left stick", () => {
+  const base = { appState: "inside_sphere" };
+  const grip = (opts) => resolveControllerCallouts({ handedness: "right", ...base, ...opts })
+    .find((item) => item.id === "right-grip").labelKey;
+  const stick = (opts) => resolveControllerCallouts({ handedness: "left", ...base, ...opts })
+    .find((item) => item.id === "left-stick-axes").labelKey;
+  assert.equal(grip({}), "callout.pauseRotation");
+  assert.equal(grip({ depthPivot: true }), "callout.pauseOrTilt");
+  assert.equal(stick({}), "callout.zoomRoll");
+  assert.equal(stick({ depthPivot: true, pivotActive: true }), "callout.tiltImage");
+  assert.notEqual(
+    controllerCalloutKey({ handedness: "left", ...base }),
+    controllerCalloutKey({ handedness: "left", ...base, pivotActive: true })
+  );
 });

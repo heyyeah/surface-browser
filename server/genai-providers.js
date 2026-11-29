@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import { isEditModel, recommendedSteps } from "./model-profiles.js";
+import { isEditModel, recommendedSteps, recommendedStrength } from "./model-profiles.js";
 import { fitImageSizeToBox, resizeRasterImageToSize } from "./images.js";
 import { parseNonNegativeInteger, parsePositiveInteger } from "./env.js";
 import { GenAiSourceTooLargeError, ProviderConfigError, RequestPolicyError } from "./errors.js";
@@ -90,7 +90,8 @@ export async function generateImagesViaSdApi({ provider, prompt, negativePrompt,
     batch_size: count,
     seed: requestSeed
   };
-  const steps = resolveSdApiSteps(await sdApiModelIfNeeded(provider));
+  const model = await sdApiModelIfNeeded(provider);
+  const steps = resolveSdApiSteps(model);
   if (steps !== null) {
     body.steps = steps;
   }
@@ -98,6 +99,7 @@ export async function generateImagesViaSdApi({ provider, prompt, negativePrompt,
     body.cfg_scale = getOptionalNumberSetting("GENAI_CFG_SCALE");
   }
   addDrawThingsGuidanceEmbed(provider, body);
+  logSdApiRequest("txt2img", provider, model, body);
 
   const response = await fetchWithTimeout(
     buildSdApiUrl(endpoint, "txt2img"),
@@ -129,14 +131,17 @@ export async function generateImagesViaSdApi({ provider, prompt, negativePrompt,
 
 export async function varyImagesViaSdApi({ provider, prompt, negativePrompt, count, sourceRecord, seed = null, strengths = null, modifierSeed = null, modifierIndexBase = 0 }) {
   const endpoint = resolveGenAiEndpoint(provider);
-  const strengthRamp = Array.isArray(strengths) ? strengths : getVariationStrengthRamp(count);
+  const model = await sdApiModelIfNeeded(provider);
+  const strengthRamp = applyRecommendedStrength(
+    Array.isArray(strengths) ? strengths : getVariationStrengthRamp(count),
+    model
+  );
   const items = [];
   const baseSeed = seed ?? createGenAiSeed();
   const fixedSeed = getGenAiVarySeedMode() === "fixed";
   // Keep the batch modifier stable even when the request carries no seed: fall
   // back to this call's baseSeed so all variations pick the same emoji.
   const effectiveModifierSeed = modifierSeed ?? baseSeed;
-  const model = await sdApiModelIfNeeded(provider);
   const steps = resolveSdApiSteps(model);
   const style = getGenAiVaryModifierStyle() === "auto" ? (isEditModel(model) ? "replace" : "append") : null;
   const width = sourceRecord.width || getIntegerSetting("GENAI_WIDTH");
@@ -169,6 +174,7 @@ export async function varyImagesViaSdApi({ provider, prompt, negativePrompt, cou
       body.cfg_scale = getOptionalNumberSetting("GENAI_CFG_SCALE");
     }
     addDrawThingsGuidanceEmbed(provider, body);
+    logSdApiRequest("img2img", provider, model, body);
 
     const response = await fetchWithTimeout(
       buildSdApiUrl(endpoint, "img2img"),
@@ -596,9 +602,29 @@ async function getSdApiModelName(provider) {
   return model;
 }
 
+// One console line per local (Draw Things / a1111) request, so the parameters
+// behind a good or bad variation can be read back. Not on the box.
+function logSdApiRequest(kind, provider, model, body) {
+  if (process.env.NODE_ENV === "production") {
+    return;
+  }
+  const fields = [
+    `model=${model || "?"}`,
+    body.denoising_strength !== undefined ? `strength=${body.denoising_strength}` : null,
+    `steps=${body.steps ?? "app"}`,
+    body.cfg_scale !== undefined ? `cfg=${body.cfg_scale}` : null,
+    body.guidance_embed !== undefined ? `guidance=${body.guidance_embed}` : null,
+    `seed=${body.seed}`,
+    `size=${body.width}x${body.height}`
+  ].filter(Boolean);
+  console.log(`[${provider} ${kind}] ${fields.join(" ")} prompt=${JSON.stringify(body.prompt)}`);
+}
+
 // Only asked when a setting depends on it, so the default path makes no extra call.
 function sdApiModelIfNeeded(provider) {
-  const needed = getBooleanSetting("GENAI_STEPS_RECOMMENDED") || getGenAiVaryModifierStyle() === "auto";
+  const needed = getBooleanSetting("GENAI_STEPS_RECOMMENDED")
+    || getBooleanSetting("GENAI_VARIATION_STRENGTH_RECOMMENDED")
+    || getGenAiVaryModifierStyle() === "auto";
   return needed ? getSdApiModelName(provider) : Promise.resolve("");
 }
 
@@ -629,6 +655,26 @@ export function getVariationStrengthRamp(count) {
     const t = index / (count - 1);
     return roundStrength(min + ((max - min) * t));
   });
+}
+
+// GENAI_VARIATION_STRENGTH_RECOMMENDED: move each strength to the same place in
+// the model's range. Callers ramp from the settings range, one strength per call
+// in per-image mode, so map positions rather than recompute the ramp.
+export function applyRecommendedStrength(strengths, model) {
+  const range = getBooleanSetting("GENAI_VARIATION_STRENGTH_RECOMMENDED") ? recommendedStrength(model) : null;
+  if (!range) {
+    return strengths;
+  }
+  const lo = Math.min(getNumberSetting("GENAI_VARIATION_STRENGTH_MIN"), getNumberSetting("GENAI_VARIATION_STRENGTH_MAX"));
+  const hi = Math.max(getNumberSetting("GENAI_VARIATION_STRENGTH_MIN"), getNumberSetting("GENAI_VARIATION_STRENGTH_MAX"));
+  return strengths.map((value) => {
+    const t = hi > lo ? clampUnit((value - lo) / (hi - lo)) : 0;
+    return roundStrength(range.min + ((range.max - range.min) * t));
+  });
+}
+
+function clampUnit(value) {
+  return Math.min(Math.max(Number.isFinite(value) ? value : 0, 0), 1);
 }
 
 function roundStrength(value) {

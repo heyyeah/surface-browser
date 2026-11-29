@@ -1,10 +1,13 @@
 import * as THREE from "three";
 
+// `rows` > 1 subdivides the height too; the depth spike displaces vertices, which
+// a two-row strip cannot show.
 export function buildCurvedPlaneGeometry({
   radius,
   arcLength,
   height,
-  segments = 10
+  segments = 10,
+  rows = 1
 }) {
   const positions = [];
   const normals = [];
@@ -16,11 +19,10 @@ export function buildCurvedPlaneGeometry({
   const angleIncrement = angleSpan / segments;
 
   const topZ = height / 2;
-  const bottomZ = -height / 2;
 
-  for (let row = 0; row <= 1; row += 1) {
-    const z = row === 0 ? topZ : bottomZ;
-    const v = row === 0 ? 1 : 0;
+  for (let row = 0; row <= rows; row += 1) {
+    const z = topZ - (row / rows) * height;
+    const v = 1 - row / rows;
     for (let col = 0; col <= segments; col += 1) {
       const angle = startAngle + col * angleIncrement;
       const x = Math.sin(angle) * radius;
@@ -32,13 +34,16 @@ export function buildCurvedPlaneGeometry({
     }
   }
 
-  for (let col = 0; col < segments; col += 1) {
-    const top0 = col;
-    const top1 = col + 1;
-    const bottom0 = col + segments + 1;
-    const bottom1 = col + segments + 2;
+  const stride = segments + 1;
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < segments; col += 1) {
+      const top0 = row * stride + col;
+      const top1 = top0 + 1;
+      const bottom0 = top0 + stride;
+      const bottom1 = bottom0 + 1;
 
-    indices.push(top0, bottom0, top1, bottom0, bottom1, top1);
+      indices.push(top0, bottom0, top1, bottom0, bottom1, top1);
+    }
   }
 
   const geometry = new THREE.BufferGeometry();

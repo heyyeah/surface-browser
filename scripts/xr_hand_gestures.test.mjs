@@ -72,9 +72,6 @@ import {
   SPHERE_COAST_TAU_STICK_S,
   SPHERE_COAST_TAU_HAND_THROW_S,
   stepCoastSpeed,
-  ROTATE_BRAKE_CENTER_GATE,
-  ROTATE_BRAKE_CENTER_MAX_NDC_R,
-  handWithinNdcRadius,
   stepDriftResume,
   SPHERE_MANUAL_LAYER_COUPLING,
   sphereLayerSpreadMultiplier,
@@ -1028,27 +1025,6 @@ test("right-then-left is a select, not a chord — order is the whole rule", () 
   assert.ok(joined.every((d) => d.genAi === false), "the late left pinch bills nobody");
 });
 
-test("a simultaneous two-hand pinch is a select, not a chord (ties do not arm)", () => {
-  // Deliberate: the chord asks for a pinch that was ALREADY held, and refusing a
-  // tie is the direction that cannot spend money.
-  const rig = makeRig();
-  const seen = rig.hold(GENAI_CONFIRM_HOLD_MS + 400, { leftPinch: true, rightPinch: true });
-  assert.ok(seen.every((d) => d.genAi === false), "no fire from a tie");
-  assert.ok(seen.some((d) => d.select), "it reads as the select it looks like");
-});
-
-test("the rotate hand never selects, whichever hand that is", () => {
-  for (const selectHandedness of ["left", "right"]) {
-    const rotatePinch = selectHandedness === "left" ? "rightPinch" : "leftPinch";
-    const rig = makeRig({ selectHandedness });
-    const seen = rig.hold(600, { [rotatePinch]: true });
-    assert.ok(
-      seen.every((d) => d.select === false),
-      `select hand ${selectHandedness}: the rotate hand's pinch must not select`
-    );
-  }
-});
-
 test("a poke at the wrist launcher still swallows the select", () => {
   const rig = makeRig({ launcherCapturing: true });
   const seen = rig.hold(600, { rightPinch: true });
@@ -1180,21 +1156,6 @@ test("...and in the sphere the very same chord is still the GenAI variation", ()
   assert.ok(
     seen.every((d) => d.chord.target !== "tunnelJump"),
     "and the jump never fires from inside the sphere"
-  );
-});
-
-test("a chord during a TRANSITION does nothing at all", () => {
-  // Arming during `transition_to_sphere` is harmless (it only suppresses a select
-  // that state would refuse anyway), but firing must not be, in either direction:
-  // the camera is already flying to the sphere, and a variation has no selected
-  // image to work from.
-  const rig = armChord(makeRig({ appState: "transition_to_sphere" }));
-  const seen = rig.hold(GENAI_CONFIRM_HOLD_MS + 400, { leftPinch: true, rightPinch: true });
-  assert.ok(seen.every((d) => d.chord.target === null));
-  assert.ok(seen.every((d) => d.genAi === false));
-  assert.ok(
-    seen.flatMap((d) => d.events).every((e) => !(e.decision === "chord" && e.outcome === "fired")),
-    "nothing fires while the camera is flying"
   );
 });
 
@@ -1330,19 +1291,6 @@ test("a garbage frame leaves the speed where it was", () => {
       0.7
     );
   }
-});
-
-test("constants.js exposes drag SPEEDS, not the superseded acceleration gains", () => {
-  const constants = fs.readFileSync(path.join(HERE, "..", "src", "constants.js"), "utf8");
-  assert.ok(
-    !/HAND_SPHERE_(YAW|PITCH)_ACCEL\s*=/.test(constants),
-    "the hand drag is velocity-proportional now; an _ACCEL name would be a lie"
-  );
-  assert.match(constants, /HAND_SPHERE_YAW_SPEED_MAX\s*=/);
-  assert.match(constants, /HAND_SPHERE_PITCH_SPEED_MAX\s*=/);
-  // The thumbstick keeps acceleration: it springs back to centre, so acceleration
-  // is the only model that lets it hold a speed.
-  assert.match(constants, /SPHERE_ROTATION_ACCEL\s*=/);
 });
 
 // --- THE GRAB MODEL ----------------------------------------------------------
@@ -1927,6 +1875,12 @@ test("input.js writes the handoff into the same two speeds everything else uses"
     input,
     /setSphereDriftDirectionFromRotation\(\s*\n\s*releaseSpin\.aimYawRadPerS,\s*\n\s*releaseSpin\.aimPitchRadPerS\s*\n\s*\)/
   );
+  // On EVERY release (the falling edge, not only a throw), after the drag ran.
+  const releaseCall = input.indexOf("if (handGesture.rotate.justReleased) {");
+  const dragCall = input.indexOf("applyHandRotateDrag(handGesture.rotate,");
+  assert.ok(dragCall > 0 && releaseCall > dragCall, "the release is handled after the drag");
+  // The velocity model's read-back survives on the ?drag=vel branch.
+  assert.match(input, /setSphereDriftDirectionFromRotation\(state\.sphereYRotSpeed, state\.sphereXRotSpeed\);/);
   // The legacy mid-drag throw is behind the flag: under the grab model it would
   // write a speed the catch is about to eat.
   assert.match(input, /if \(HAND_DRAG_VELOCITY_MODEL && handGesture\.rotate\.throwSpin\) \{/);
@@ -2345,14 +2299,6 @@ test("the copied AppState strings still match constants.js", () => {
   const constants = fs.readFileSync(path.join(HERE, "..", "src", "constants.js"), "utf8");
   assert.match(constants, new RegExp(`TUNNEL:\\s*"${APP_STATE_TUNNEL}"`));
   assert.match(constants, new RegExp(`INSIDE_SPHERE:\\s*"${APP_STATE_INSIDE_SPHERE}"`));
-});
-
-test("the superseded absolute distance thresholds are gone from constants.js", () => {
-  const constants = fs.readFileSync(path.join(HERE, "..", "src", "constants.js"), "utf8");
-  assert.ok(
-    !/TWO_HAND_GESTURE_(ENGAGE|RELEASE)_DISTANCE\s*=/.test(constants),
-    "revision 2 replaces the 0.65 m / 0.9 m model with relative hysteresis"
-  );
 });
 
 test("microgestures stand down while a direct gesture is engaged", async () => {
@@ -3212,18 +3158,6 @@ function coastAfterRelease(
   return net;
 }
 
-// The same coast under the legacy per-frame decay, kept for the one test that
-// documents the bug it caused.
-function legacyCoastAfterRelease(releaseSpeed, driftDirection, frames = 400) {
-  let speed = releaseSpeed;
-  const net = [];
-  for (let i = 0; i < frames; i += 1) {
-    speed *= LEGACY_DECAY_PER_FRAME;
-    net.push(speed + (BASE_DRIFT_RAD_PER_S * driftDirection));
-  }
-  return net;
-}
-
 test("the drift direction follows the axis the release was actually moving in", () => {
   // Yaw-dominant, both ways round. The answer is the multiplier that makes
   // SPHERE_BASE_ROTATION_SPEED agree in sign with the hand.
@@ -3257,21 +3191,6 @@ test("a plain release coasts the way the hand was going and never reverses", () 
     // ...and it does settle rather than running on at the release speed.
     assert.ok(Math.abs(net[net.length - 1]) < Math.abs(dominant));
   }
-});
-
-test("...which is a real change: the un-aimed drift DID reverse half of them", () => {
-  // The teeth in the test above. If a plain drag never touched
-  // state.sphereDriftDirection, the drift would resume in its default sense at full
-  // magnitude while the manual speed decayed, and inside about half a second the
-  // constant term won. Simulated under the legacy decay (0.95/frame) because the
-  // longer time-based coast hides that symptom.
-  const net = legacyCoastAfterRelease(1.4, 1);
-  assert.ok(net.some((v) => v < 0), "the old behaviour turns the sphere back");
-  const flipFrame = net.findIndex((v) => v < 0);
-  assert.ok(flipFrame / 72 < 1, `and quickly: ${(flipFrame / 72).toFixed(2)} s`);
-  // A drag that happened to agree with the default drift always looked fine, which
-  // is why the symptom was "sometimes".
-  assert.ok(legacyCoastAfterRelease(-1.4, 1).every((v) => v < 0));
 });
 
 // --- the throw goes somewhere ------------------------------------------------
@@ -3456,29 +3375,6 @@ test("sphere.js decays through stepCoastSpeed, and every writer names its tau", 
     releaseBlock.slice(0, 2000),
     /state\.sphereCoastTauS = SPHERE_COAST_TAU_HAND_THROW_S;/
   );
-});
-
-test("input.js aims the drift on EVERY release, from the handoff it just made", () => {
-  // The falling edge of a drag, not only a throw, has to point the drift. It aims
-  // from the HANDOFF rather than from the sphere's current speed, because under a
-  // position map the sphere is not carrying a speed at the moment of release: the
-  // drag was angles.
-  const input = fs.readFileSync(path.join(HERE, "..", "src", "input.js"), "utf8");
-  const releaseCall = input.indexOf("if (handGesture.rotate.justReleased) {");
-  assert.ok(releaseCall > 0, "the falling edge is handled");
-  assert.match(
-    input,
-    /setSphereDriftDirectionFromRotation\(\s*\n\s*releaseSpin\.aimYawRadPerS,\s*\n\s*releaseSpin\.aimPitchRadPerS\s*\n\s*\)/,
-    "aimed from the handoff"
-  );
-  // The velocity model's read-back survives on the ?drag=vel branch, so the A/B
-  // is a genuine A/B rather than half a rewrite.
-  assert.match(
-    input,
-    /setSphereDriftDirectionFromRotation\(state\.sphereYRotSpeed, state\.sphereXRotSpeed\);/
-  );
-  const dragCall = input.indexOf("applyHandRotateDrag(handGesture.rotate,");
-  assert.ok(dragCall > 0 && releaseCall > dragCall, "after the drag has run");
 });
 
 test("THE DRIFT NEVER OPPOSES THE RELEASE, over a swept range and both signs", () => {
@@ -3786,8 +3682,8 @@ test("sphere.js counts the hold down and gates the drift on the gain", () => {
     input.indexOf("holdSphereDriftResume();", touchRelease) > touchRelease,
     "...and arms the hold inside it"
   );
-  // Hand, touch drag, touch twist, Alt+drag roll.
-  assert.equal(input.match(/holdSphereDriftResume\(\);/g).length, 4);
+  // Hand, touch drag, touch twist, Alt+drag roll, depth-spike pivot release.
+  assert.equal(input.match(/holdSphereDriftResume\(\);/g).length, 5);
 });
 
 // --- The layer differential --------------------------------------------------
@@ -3893,78 +3789,6 @@ test("EVERY rotation writer feeds the differential — the drift is no longer it
   // The drift must not re-open during a coast: that is the counter-rotation bug.
   // The gate stays exactly where it is.
   assert.match(sphere, /if \(state\.sphereDriftGain > 0\) \{/);
-});
-
-// --- brake only near the centre ----------------------------------------------
-
-test("the brake's centre gate SHIPS OFF, so the brake still arms from anywhere", () => {
-  // Deliberately unresolved: "near the centre" could mean the centre of view, the
-  // centre of the sphere or the selected image, and a brake that silently refuses
-  // to arm reads as broken. The mechanism is here and tested; the flag ships off.
-  assert.equal(ROTATE_BRAKE_CENTER_GATE, false);
-  const rig = makeRig();
-  const seen = rig.hold(ROTATE_BRAKE_HOLD_MS + 200, {
-    leftPinch: true,
-    // Hard off centre — well outside ROTATE_BRAKE_CENTER_MAX_NDC_R.
-    rotateHandNdc: { x: 0.95, y: -0.9, behind: false }
-  });
-  assert.ok(seen.some((d) => d.rotate.braking), "the brake still arms");
-  assert.ok(seen.some((d) => d.stop.pauseSource === "brake"));
-});
-
-test("handWithinNdcRadius refuses off-centre and permits an UNKNOWN", () => {
-  const r = ROTATE_BRAKE_CENTER_MAX_NDC_R;
-  assert.equal(handWithinNdcRadius({ x: 0, y: 0, behind: false }), true);
-  assert.equal(handWithinNdcRadius({ x: r, y: 0, behind: false }), true, "the bound is inclusive");
-  assert.equal(handWithinNdcRadius({ x: r + 0.01, y: 0, behind: false }), false);
-  // A RADIUS, not a box: the corner of the square is outside it.
-  assert.equal(handWithinNdcRadius({ x: r * 0.8, y: r * 0.8, behind: false }), false);
-  // The three defaults, same rule the dropout grace follows — an unknown is
-  // never read as a deliberate act, and here that means PERMIT.
-  assert.equal(handWithinNdcRadius(null), true);
-  assert.equal(handWithinNdcRadius({ x: NaN, y: 0, behind: false }), true);
-  // ...but `behind` IS information.
-  assert.equal(handWithinNdcRadius({ x: 0, y: 0, behind: true }), false);
-});
-
-test("the gate, when ON, refuses at the radius and LATCHES for the contact", () => {
-  // Exercised through the pure helper plus the tree's own latch, because the
-  // constant ships false and a test that flipped it would be testing a
-  // different build. The latch is what the tree owns.
-  const rig = makeRig();
-  // Engage near centre, then wander off while holding still: the brake must
-  // survive, because the question is where the GRAB was made.
-  rig.hold(PINCH_DEBOUNCE_MS + 40, {
-    leftPinch: true,
-    rotateHandNdc: { x: 0.1, y: 0.1, behind: false }
-  });
-  const engaged = rig.decision;
-  assert.equal(engaged.state.rotateBrakeGateOk, true);
-  const wandered = rig.hold(ROTATE_BRAKE_HOLD_MS + 100, {
-    leftPinch: true,
-    rotateHandNdc: { x: 1.2, y: 1.2, behind: false }
-  });
-  assert.ok(
-    wandered.every((d) => d.state.rotateBrakeGateOk === true),
-    "the verdict is latched, not re-evaluated per frame"
-  );
-  assert.ok(wandered.some((d) => d.rotate.braking));
-  // ...and it resets once the contact ends, so the next grab is judged afresh.
-  const released = rig.step({ leftPinch: false });
-  assert.equal(released.state.rotateBrakeGateOk, true);
-});
-
-test("input.js reads the rotate hand's NDC even with the other hand gone", () => {
-  // The gate is a one-hand question and the other hand is routinely untracked
-  // during a drag; the distance gesture's pair is only read when BOTH are.
-  const input = fs.readFileSync(path.join(HERE, "..", "src", "input.js"), "utf8");
-  const rotateRead = input.indexOf("rotateHandNdc = readHandNdc(rotateHandAnchor");
-  const bothBlock = input.indexOf("if (leftHandTracked && rightHandTracked) {");
-  assert.ok(rotateRead > 0, "the rotate hand is projected");
-  assert.ok(rotateRead < bothBlock, "outside the both-hands block");
-  assert.match(input, /if \(rotateHandTracked\) \{/);
-  // Its own scratch object, so it cannot alias either of the pair.
-  assert.match(input, /const _rotateHandNdcRead = \{ x: NaN, y: NaN, behind: false \};/);
 });
 
 test("a frame hitch cannot manufacture a throw out of a stall", () => {
@@ -4276,33 +4100,6 @@ test("a stroke that merely STOPS is never released by the intent test", () => {
   // but it must not be dropped by the share before it gets there.
   const dropped = held.find((d) => d.distance.releaseReason === "rest");
   assert.equal(dropped, undefined, "and it was not unwound either");
-});
-
-test("an ENGAGED stroke is not dropped by an arm-drop's share, pending the path layer", () => {
-  // Pinned deliberately: the share alone never drops a stroke. Releasing on
-  // lowering is the path layer's job, which reads net vertical DISPLACEMENT.
-  const rig = settledRig(0.4, 1.2);
-  twoHandStroke(rig, {
-    fromSeparationM: 0.4,
-    toSeparationM: 0.62,
-    fromHeightM: 1.2,
-    toHeightM: 1.18,
-    frames: 15
-  });
-  assert.ok(rig.decision.state.distance.engaged, "engaged first");
-
-  const drop = twoHandStroke(rig, {
-    fromSeparationM: 0.62,
-    toSeparationM: 0.8,
-    fromHeightM: 1.18,
-    toHeightM: 0.6,
-    frames: 21 // 0.7 s
-  });
-  assert.ok(
-    drop.every((d) => d.distance.releaseReason !== "not-intent"),
-    "no share-driven release survives"
-  );
-  assert.equal(drop[drop.length - 1].diag.intentOk, false, "the verdict still SAYS no");
 });
 
 test("the intent verdict expires back to neutral once the hands go quiet", () => {

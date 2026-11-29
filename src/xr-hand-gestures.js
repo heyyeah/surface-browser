@@ -777,17 +777,6 @@ function stepDriftResume(prevGain, {
   return Math.min(1, previous + (dtS / seconds));
 }
 
-// Optional gate on the brake ("near the centre"). OFF: "near the centre" could mean
-// the centre of view, of the sphere or the selected image, and a brake that silently
-// refuses to arm reads as broken rather than gated. The mechanism is here, tested
-// both ways.
-const ROTATE_BRAKE_CENTER_GATE = false;
-
-// The gate itself, as an NDC radius around view centre. 0.5 is half way to the frame
-// edge on the tighter axis: squarely "I am holding the thing I am looking at" rather
-// than "my hand happens to be on screen".
-const ROTATE_BRAKE_CENTER_MAX_NDC_R = 0.5;
-
 // The distance gesture's viewport gate
 
 // How far OUTSIDE the frustum a tracked hand may sit and still count as in the
@@ -1125,24 +1114,6 @@ function handWithinViewport(
   return y >= 0 ? y <= boundAbove : y >= -boundBelow;
 }
 
-// The same reading against a RADIUS around view centre, for the brake's centre gate.
-// Same three defaults as handWithinViewport(): no reading and an unreadable coordinate
-// are both "unknown", which here means the gate PERMITS (an unknown must never silently
-// disable a control), while `behind` refuses.
-function handWithinNdcRadius(ndc, maxRadius = ROTATE_BRAKE_CENTER_MAX_NDC_R) {
-  if (!ndc) {
-    return true;
-  }
-  if (ndc.behind) {
-    return false;
-  }
-  const { x, y } = ndc;
-  if (!Number.isFinite(x) || !Number.isFinite(y)) {
-    return true;
-  }
-  const limit = Math.max(0, Number.isFinite(maxRadius) ? maxRadius : 0);
-  return Math.hypot(x, y) <= limit;
-}
 
 // One hand's verdict against the height the stop latch captured for it:
 //   "lost"  no usable height this frame (untracked, or never captured)
@@ -2419,10 +2390,6 @@ function createHandGestureState() {
     rotateVelVerticalMps: 0,
     // How long the engaged drag has sat inside the deadzone: the brake's hold.
     rotateBrake: createGracedWindow(),
-    // Whether the brake's centre gate was satisfied WHERE THIS CONTACT STARTED. Latched on
-    // justEngaged for the whole contact, so a hand that drifts off centre while holding
-    // still does not lose the brake half way through.
-    rotateBrakeGateOk: true,
     rotateBraking: false,
     // The throw's window: how long the hand has been moving fast enough, plus the Schmitt
     // latch that keeps one fling from firing as several.
@@ -2535,10 +2502,6 @@ function resolveHandGestures(prev, {
   headPosition = null,
   headForward = null,
   rotatePalmUp,
-  // The ROTATE hand's own NDC, read even when the other hand is untracked (the distance
-  // gesture's pair above needs both hands and this does not). Only the brake's centre gate
-  // consumes it.
-  rotateHandNdc,
   rotateLateralM,
   rotateVerticalM,
   // The grab model's extra inputs.
@@ -2930,15 +2893,7 @@ function resolveHandGestures(prev, {
     active: dragInsideDeadzone,
     unknown: rotate.active && graceHeld[rotateHand]
   });
-  // Optional centre gate. Evaluated ONCE, on the frame the contact engages, and latched
-  // for its duration: the question is where the grab was made, not where the hand has
-  // wandered to during the hold. With the gate off (the default) this is unconditionally
-  // true.
-  next.rotateBrakeGateOk = rotate.justEngaged
-    ? (!ROTATE_BRAKE_CENTER_GATE || handWithinNdcRadius(rotateHandNdc))
-    : (rotate.active ? Boolean(prev.rotateBrakeGateOk) : true);
   const braking = dragInsideDeadzone
-    && next.rotateBrakeGateOk
     && Boolean(next.rotateBrake.sinceMs)
     && clock - next.rotateBrake.sinceMs >= ROTATE_BRAKE_HOLD_MS;
   next.rotateBraking = braking;
@@ -3733,8 +3688,6 @@ export {
   stepCoastSpeed,
   DRIFT_RESUME_DELAY_S,
   DRIFT_RESUME_SECONDS,
-  ROTATE_BRAKE_CENTER_GATE,
-  ROTATE_BRAKE_CENTER_MAX_NDC_R,
   PALM_UP_MAX_COS,
   PALM_AWAY_MIN_COS,
   STOP_POSE_STABILITY_MS,
@@ -3757,7 +3710,6 @@ export {
   rotateYawDeflection,
   rotatePitchDeflection,
   handWithinViewport,
-  handWithinNdcRadius,
   stepDriftResume,
   stopHandExit,
   stepHandDragSpeed,

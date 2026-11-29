@@ -62,7 +62,13 @@ Open <http://localhost:5173>. Web addresses work with no keys at all.
   local one that speaks the Stable Diffusion WebUI API (Draw Things,
   AUTOMATIC1111). Ideally a model that can also edit images, such as FLUX.2 [klein].
 - **Pages that build their images with JavaScript** need the optional browser
-  renderer: `npx playwright install chromium`, then `PLAYWRIGHT_ENABLED=1`.
+  renderer: `npx playwright install chromium` (about 150 MB). The "Render
+  JavaScript-heavy pages with Chromium" setting is then on by default.
+- **Depth relief** on the selected sphere image works out of the box on a local
+  dev server (the weights download from Hugging Face on first use; desktop
+  browsers with WebGPU compute their own maps). To keep the runtime and weights
+  (about 200 MB) in one folder, run `node scripts/fetch-depth-assets.mjs <folder>`
+  and set `DEPTH_ASSETS_DIR` to it. Strength is in Settings; `?depth=0` turns it off.
 
 `.env.example` lists every setting with its default.
 

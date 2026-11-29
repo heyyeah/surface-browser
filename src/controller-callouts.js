@@ -38,6 +38,7 @@ import {
   resolveWristSummonTier
 } from "./wrist-summon.js";
 import { resolveControllerCallouts, controllerCalloutKey } from "./controller-callout-map.js";
+import { PivotMode, depthPivot, pivotEnabled } from "./depth-pivot.js";
 import { isControllerSource } from "./xr-input-mode.js";
 
 // Same cones and sustains as the wrist panels (wristui.js): one gesture, one set of numbers.
@@ -637,7 +638,9 @@ function updateController(controller, slot, motionController, nowMs) {
     captureEnabled: CAPTURE_CONTROL_ENABLED,
     genaiEnabled: Boolean(state.genAiActionsEnabled),
     // Covers the menu, the help page and the idle start panel.
-    panelOpen: isPanelVisible()
+    panelOpen: isPanelVisible(),
+    depthPivot: pivotEnabled(),
+    pivotActive: depthPivot.mode === PivotMode.CONTROLLER
   };
   const key = controllerCalloutKey(options);
   if (key !== controller.key) {

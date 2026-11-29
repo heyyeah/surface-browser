@@ -195,15 +195,6 @@ test("each slot keeps its OWN targets when the provider reuses one array", () =>
   assert.notEqual(buffers[0], buffers[1], "and the two slots are not the same array");
 });
 
-test("both wrist panels stay reachable across the pair of controllers", () => {
-  const leftPanel = { id: "left-panel" };
-  const rightPanel = { id: "right-panel" };
-  const provider = sharedArrayProvider({ right: [leftPanel], left: [rightPanel] });
-  const buffers = fillSlotRayTargets([pointer("right"), pointer("left")], provider);
-  const reachable = new Set(buffers.flat());
-  assert.ok(reachable.has(leftPanel) && reachable.has(rightPanel));
-});
-
 test("a slot with no source is emptied rather than left holding last frame's list", () => {
   const panel = { id: "panel" };
   const provider = sharedArrayProvider({ right: [panel], left: [] });

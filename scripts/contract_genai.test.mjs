@@ -1327,7 +1327,8 @@ test("GENAI_PROGRESS_JOBS_MAX: free cache replays cannot evict another visitor's
     }
     const poll = await fetch(`${server.base}/api/genai/job/${victim.jobId}`);
     assert.equal(poll.status, 200, "the running job is still there");
-  }, { MOCK_SDAPI_DELAY_MS: "1500" });
+    // The delay only has to outlast eight local replays (a few ms each).
+  }, { MOCK_SDAPI_DELAY_MS: "500" });
 });
 
 test("drawthings: recommended steps and auto style follow the loaded model", async () => {
@@ -1354,6 +1355,31 @@ test("drawthings: recommended steps and auto style follow the loaded model", asy
     assert.equal(txt.body.steps, 30, "Moss's recommended steps beat GENAI_STEPS");
     assert.equal(img.body.steps, 30);
     assert.match(img.body.prompt, /^a lighthouse, /, "a repaint model keeps the subject in the prompt");
+  }, { MOCK_SDAPI_MODEL: "moss_image_sft_q8p.ckpt" });
+});
+
+test("drawthings: recommended strength maps the ramp onto the loaded model's range", async () => {
+  await withDrawThings({
+    GENAI_VARIATION_STRENGTH_MIN: "0.95",
+    GENAI_VARIATION_STRENGTH_MAX: "1",
+    GENAI_VARIATION_STRENGTH_RECOMMENDED: "1"
+  }, async ({ server, mock }) => {
+    const base = await (await fetch(`${server.base}/api/genai`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "a lighthouse", count: 1 })
+    })).json();
+    await fetch(`${server.base}/api/genai`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ source: { id: base.items[0].genai.id }, count: 2 })
+    });
+    const { requests } = await (await fetch(`${mock.base}/requests`)).json();
+    const strengths = requests
+      .filter((entry) => entry.path === "/sdapi/v1/img2img")
+      .map((entry) => entry.body.denoising_strength)
+      .sort();
+    assert.deepEqual(strengths, [0.75, 0.95], "Moss: 0.95-1 maps to 0.75-0.95");
   }, { MOCK_SDAPI_MODEL: "moss_image_sft_q8p.ckpt" });
 });
 

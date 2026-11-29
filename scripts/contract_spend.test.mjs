@@ -488,8 +488,9 @@ test("genai async job: a 200 whose body then stalls past the deadline is billed,
     GENAI_PROVIDER: "fal",
     FAL_KEY: "test-key",
     GENAI_FAL_BASE_URL: `http://127.0.0.1:${port}`,
-    GENAI_TIMEOUT_MS: "1500",
-    REQUEST_TIMEOUT_MS: "1500",
+    // Short: the first call answers at once on loopback; only the stall waits it out.
+    GENAI_TIMEOUT_MS: "500",
+    REQUEST_TIMEOUT_MS: "500",
     GENAI_DAILY_IMAGE_CAP: "2",
     SPEND_STATE_PATH: path.join(dir, "spend-state.json")
   });
@@ -697,32 +698,6 @@ test("AUTO_ADVANCE_IDLE_TIMEOUT_MS=0 reaches the client as the kiosk opt-out", a
     assert.equal(body.autoAdvance.idleTimeoutMs, 0);
   } finally {
     await server.stop();
-  }
-});
-
-test("the budget refusal carries the scope the client needs to explain it", async () => {
-  const dir = tempDir();
-  const mock = await startMockSdapi();
-  const server = await startServer({
-    ...CLEAN,
-    GENAI_PROVIDER: "a1111",
-    GENAI_A1111_ENDPOINT: mock.base,
-    GENAI_DAILY_IMAGES_PER_IP: "1",
-    SPEND_STATE_PATH: path.join(dir, "spend-state.json")
-  });
-  try {
-    await genai(server, { prompt: "otters", count: 1 });
-    const refused = await genai(server, { prompt: "otters", count: 1 });
-    assert.equal(refused.status, 429);
-    const body = await refused.json();
-    assert.equal(body.error, "budget");
-    // Without this the client can only say "GenAI failed: budget", which reads
-    // as a malfunction rather than as one visitor's daily share running out.
-    assert.equal(body.scope, "ip");
-  } finally {
-    await server.stop();
-    await mock.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

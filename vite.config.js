@@ -1,5 +1,6 @@
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { defineConfig, loadEnv } from "vite";
+import { defaultClientConditions, defineConfig, loadEnv } from "vite";
 
 function resolveAllowedHosts(env) {
   const raw = env.VITE_ALLOWED_HOSTS || "";
@@ -31,6 +32,13 @@ const FS_DENY = [
   `${localPath("./server-logs")}/**`
 ];
 
+// The box removes @huggingface/transformers when depth is off (deploy/update.sh).
+// The in-browser depth model is a dynamic import, so the build must still work
+// without it: the import then rejects and depth.js leaves maps to the server.
+const TRANSFORMERS_STUB = fs.existsSync(localPath("./node_modules/@huggingface/transformers/package.json"))
+  ? {}
+  : { "@huggingface/transformers": localPath("./src/transformers-missing.js") };
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const debugUi = (process.env.DEV ?? env.DEV ?? "0") === "1";
@@ -40,6 +48,12 @@ export default defineConfig(({ mode }) => {
   const apiTarget = process.env.VITE_API_TARGET || env.VITE_API_TARGET || "http://127.0.0.1:8788";
 
   return {
+    resolve: {
+      alias: TRANSFORMERS_STUB,
+      // onnxruntime-web's build without a bundled wasm reference: the runtime
+      // comes from the server (server/depth-assets.js), not from dist/.
+      conditions: ["onnxruntime-web-use-extern-wasm", ...defaultClientConditions]
+    },
     define: {
       __BUILD_TIMESTAMP__: JSON.stringify(new Date().toISOString()),
       __SURFACE_BROWSER_DEV__: JSON.stringify(debugUi)

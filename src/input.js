@@ -114,6 +114,15 @@ import {
   stepTrackpadPinch
 } from "./trackpad-pinch.js";
 import { logXrEvent } from "./xr-diag.js";
+import {
+  PivotMode,
+  pivotEnabled,
+  createGripState,
+  depthPivot,
+  dragToTilt,
+  stepGrip,
+  stickToTilt
+} from "./depth-pivot.js";
 import { toggleSphereRotation, spherePanelIndexAtCanvasPoint } from "./sphere.js";
 import { jumpToSphereEntryForDebug } from "./transitions.js";
 import { resolveXrButtonActions } from "./xr-trigger-chord.js";
@@ -138,6 +147,7 @@ import {
 //   Right B                Hold to exit VR
 //   Right stick press      Jump to sphere (tunnel only)
 //   Right grip             Pause/resume sphere rotation (sphere only)
+//                          (?depth=: tap pauses, hold + left stick tilts the image)
 //   Left  X / Menu         Toggle menu panel
 //   Left  Y                Capture, or help when capture is off
 //   Left  stick press      History back
@@ -510,10 +520,6 @@ function readHandNdc(handPosition, camera, out) {
 // { x, y, behind } and nothing vector-shaped is done with them.
 const _leftHandNdcRead = { x: NaN, y: NaN, behind: false };
 const _rightHandNdcRead = { x: NaN, y: NaN, behind: false };
-// A third, for the rotate hand alone. The pair above is only read when BOTH
-// hands are tracked, but the brake's centre gate is a one-hand question and must
-// still be answered when the other hand is missing.
-const _rotateHandNdcRead = { x: NaN, y: NaN, behind: false };
 
 // The two-hand distance gesture. One code path with a state switch: the pure
 // tree already resolved which control this frame's separation drives
@@ -745,8 +751,13 @@ function logHandGestureEvents(handGesture) {
   }
 }
 
+// Depth spike: the right grip tells a tap (pause) from a hold (pivot).
+let rightGripHold = createGripState();
+
 function applyXrControllerInput(dt) {
   if (!renderer.xr.isPresenting) {
+    // A grip held as the session ended must not read as a tap in the next one.
+    rightGripHold = createGripState();
     return;
   }
   const session = renderer.xr.getSession();
@@ -897,6 +908,11 @@ function applyXrControllerInput(dt) {
       continue;
     }
     if (state.appState === AppState.INSIDE_SPHERE) {
+      if (source.handedness === "left" && depthPivot.mode === PivotMode.CONTROLLER) {
+        // Grip held: the stick's deflection is the tilt, centred = flat.
+        depthPivot.setTarget(stickToTilt(horizontalAxis, verticalAxis));
+        continue;
+      }
       if (source.handedness === "left") {
         if (Math.abs(verticalAxis) >= 0.12) {
           markSphereInteraction();
@@ -988,13 +1004,6 @@ function applyXrControllerInput(dt) {
   // offline-testable.
   let leftHandNdc = null;
   let rightHandNdc = null;
-  // The rotate hand's own projection, independent of the pair below: "pinch and
-  // hold near the centre" is a question about one hand, and the other is
-  // routinely untracked mid-drag.
-  let rotateHandNdc = null;
-  if (rotateHandTracked) {
-    rotateHandNdc = readHandNdc(rotateHandAnchor, getActiveCamera(), _rotateHandNdcRead);
-  }
   if (leftHandTracked && rightHandTracked) {
     const camera = getActiveCamera();
     camera.getWorldDirection(_handViewForward);
@@ -1098,7 +1107,6 @@ function applyXrControllerInput(dt) {
         referenceSpace
       ))
       : true,
-    rotateHandNdc,
     rotateLateralM,
     rotateVerticalM,
     // The grab model's inputs. The two gains live in constants.js and the tree is
@@ -1363,12 +1371,28 @@ function applyXrControllerInput(dt) {
   // Pause/resume rotation is on the right grip, the most accidentally-pressed
   // button on a Touch controller, so a toggle fits: a stray squeeze costs a
   // paused sphere, where Back would cost an unwanted navigation.
-  if (rightGripPressed && !state.xrPauseRotationLatch) {
-    state.xrPauseRotationLatch = true;
-    vrPauseSphereRotation();
-  }
-  if (!rightGripPressed) {
-    state.xrPauseRotationLatch = false;
+  // With ?depth= a hold pivots the selected image instead, so the toggle moves
+  // to the release of a short squeeze.
+  if (pivotEnabled()) {
+    const grip = stepGrip(rightGripHold, rightGripPressed, dt);
+    rightGripHold = grip.grip;
+    if (grip.tap) {
+      vrPauseSphereRotation();
+    }
+    if (grip.holdStart && state.appState === AppState.INSIDE_SPHERE) {
+      depthPivot.start(PivotMode.CONTROLLER, state.sphereSelectedIndex);
+    }
+    if (grip.holdEnd) {
+      depthPivot.end(PivotMode.CONTROLLER);
+    }
+  } else {
+    if (rightGripPressed && !state.xrPauseRotationLatch) {
+      state.xrPauseRotationLatch = true;
+      vrPauseSphereRotation();
+    }
+    if (!rightGripPressed) {
+      state.xrPauseRotationLatch = false;
+    }
   }
 
   // Select (trigger) edge. With the panel open it consumes the trigger for
@@ -1938,6 +1962,80 @@ function recordAltRollEvent(event, type) {
   return true;
 }
 
+// --- Depth spike: Cmd (Mac) / Ctrl + drag tilts the selected image ----------
+//
+// Shift+drag is zoom and Alt+drag is roll, so the pivot takes the platform's
+// command key. Only with ?depth=.
+const PIVOT_USES_META = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || "");
+let depthPivotStroke = null;
+let depthPivotWasActive = false;
+
+function isDepthPivotModifier(event) {
+  return PIVOT_USES_META ? Boolean(event.metaKey) : Boolean(event.ctrlKey);
+}
+
+function isDepthPivotStrokeActive() {
+  return Boolean(depthPivotStroke);
+}
+
+// Returns true when the event was taken, so the caller can preventDefault().
+function recordDepthPivotEvent(event, type) {
+  if (type === "down") {
+    if (
+      !pivotEnabled()
+      || !isDepthPivotModifier(event)
+      || event.shiftKey
+      || event.altKey
+      || renderer.xr.isPresenting
+      || state.appState !== AppState.INSIDE_SPHERE
+      || isPanelVisible()
+      || !depthPivot.start(PivotMode.DESKTOP, state.sphereSelectedIndex)
+    ) {
+      return false;
+    }
+    depthPivotStroke = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+    return true;
+  }
+  if (!depthPivotStroke || event.pointerId !== depthPivotStroke.pointerId) {
+    return false;
+  }
+  if (type === "move") {
+    depthPivot.setTarget(dragToTilt(event.clientX - depthPivotStroke.x, event.clientY - depthPivotStroke.y));
+    return true;
+  }
+  depthPivotStroke = null;
+  depthPivot.end(PivotMode.DESKTOP);
+  return true;
+}
+
+// Letting go of the modifier, or the window losing focus, ends the stroke.
+function endDepthPivotIfModifierReleased(event) {
+  if (depthPivotStroke && !isDepthPivotModifier(event)) {
+    depthPivotStroke = null;
+    depthPivot.end(PivotMode.DESKTOP);
+  }
+}
+
+// Per frame: while tilting, the sphere holds still (no drift, no coasting) and
+// the dwell clock stops; on release the drift waits as after a drag.
+function applyDepthPivotHold() {
+  if (depthPivot.isActive() && state.appState !== AppState.INSIDE_SPHERE) {
+    depthPivot.end();
+  }
+  const active = depthPivot.isActive();
+  if (active) {
+    state.sphereRotationInputActive = true;
+    state.sphereXRotSpeed = 0;
+    state.sphereYRotSpeed = 0;
+    state.sphereZRotSpeed = 0;
+    markSphereInteraction();
+    state.sphereInteractionHold = true;
+  } else if (depthPivotWasActive) {
+    holdSphereDriftResume();
+  }
+  depthPivotWasActive = active;
+}
+
 // --- Shift + click-drag ------------------------------------------------------
 //
 // Zoom while the drag moves; the GenAI chord while it holds still, with the same
@@ -2068,6 +2166,10 @@ export {
   endShiftDragIfShiftReleased,
   applyShiftDragInput,
   recordAltRollEvent,
+  recordDepthPivotEvent,
+  isDepthPivotStrokeActive,
+  endDepthPivotIfModifierReleased,
+  applyDepthPivotHold,
   isAltRollActive,
   recordDesktopPointerEvent,
   applyDesktopPointerSphereInput,

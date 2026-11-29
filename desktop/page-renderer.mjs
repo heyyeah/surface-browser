@@ -32,12 +32,16 @@ export function createElectronPageRenderer({
   let queue = Promise.resolve();
   let renderSession = null;
 
+  // Cached as a promise: setProxy only takes effect once it resolves, and the
+  // first page must not load before then.
   function setUpSession() {
-    if (renderSession) {
-      return renderSession;
-    }
+    renderSession ??= createSession();
+    return renderSession;
+  }
+
+  async function createSession() {
     const ses = session.fromPartition(PARTITION, { cache: false });
-    void ses.setProxy({ proxyRules: DEAD_PROXY, proxyBypassRules: "<-loopback>" });
+    await ses.setProxy({ proxyRules: DEAD_PROXY, proxyBypassRules: "<-loopback>" });
     ses.setUserAgent(userAgent);
     ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     ses.setPermissionCheckHandler(() => false);
@@ -48,7 +52,6 @@ export function createElectronPageRenderer({
     for (const scheme of ["http", "https"]) {
       ses.protocol.handle(scheme, (request) => answer(request));
     }
-    renderSession = ses;
     return ses;
   }
 
@@ -101,7 +104,7 @@ export function createElectronPageRenderer({
   }
 
   async function renderOnce(sourceUrl, { limit, fetchUpstream }) {
-    const ses = setUpSession();
+    const ses = await setUpSession();
     const render = {
       fetchUpstream,
       limit: createLimiter(timings.maxInFlight),

@@ -2,12 +2,15 @@ import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { timingSafeEqual } from "node:crypto";
+import { randomInt, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setupStt, isSttEnabled } from "./stt.js";
-import { recommendedStepsSummary } from "./model-profiles.js";
+import { createDepthService, resolveDepthProvider } from "./depth.js";
+import { createBuiltinBackend } from "./depth-builtin.js";
+import { mountDepthAssets } from "./depth-assets.js";
+import { recommendedStepsSummary, recommendedStrengthSummary } from "./model-profiles.js";
 import {
   detectRasterImage,
   looksLikeSvg,
@@ -56,6 +59,7 @@ import {
   getGenAiProvider,
   getGenAiSaveImagesToDisk,
   getIntegerSetting,
+  getNumberSetting,
   getPublicSettings,
   getWristPanelHand,
   initSettings,
@@ -65,7 +69,8 @@ import {
 } from "./settings.js";
 import { loadFavourites, resetFavourites, saveFavourites } from "./favourites.js";
 import { createConcurrencyGuard } from "./concurrency-guard.js";
-import { extractCacheKey, handleExtract, isPlaywrightEnabled, readCachedExtract } from "./extract.js";
+import { extractCacheKey, handleExtract, isPlaywrightUsable, readCachedExtract } from "./extract.js";
+import { CHROMIUM_INSTALL_COMMAND, getChromiumStatus } from "./chromium-status.js";
 import { handleImageSearch, initSearch, searchResultCache } from "./search.js";
 import {
   genAiImageStore,
@@ -228,7 +233,14 @@ const SCREENSHOT_MAX_BYTES = parsePositiveInteger(process.env.SCREENSHOT_MAX_BYT
 // Dimension clamp on the file's own header (JPEG SOF or PNG IHDR): the bytes are
 // not ours, and a 60000px-square header is cheap to send.
 const SCREENSHOT_MAX_EDGE_PX = 4096;
-const SETTINGS_TOKEN = process.env.SETTINGS_TOKEN || "";
+// Dev server without SETTINGS_TOKEN: settings are writable only from loopback, so
+// the headset (ngrok, LAN) can't change them. Make a per-run token and print it.
+// Never on the box (production) or in the desktop app (always loopback).
+const DEV_SETTINGS_TOKEN =
+  process.env.SETTINGS_TOKEN || process.env.NODE_ENV === "production" || process.versions.electron
+    ? ""
+    : Array.from({ length: 10 }, () => "abcdefghjkmnpqrstuvwxyz23456789"[randomInt(31)]).join("");
+const SETTINGS_TOKEN = process.env.SETTINGS_TOKEN || DEV_SETTINGS_TOKEN;
 initSettings();
 const spendGuard = createSpendGuard({
   caps: {
@@ -279,6 +291,10 @@ const app = express();
 app.set("trust proxy", TRUST_PROXY);
 // /admin too: its pages and JSON carry visitor data under the same loopback authority.
 app.use(["/api", "/admin"], loopbackBrowserGuard);
+app.use("/admin", (_req, res, next) => {
+  res.setHeader("content-security-policy", "frame-ancestors 'none'");
+  next();
+});
 app.use(cors(buildCorsOptions()));
 // Ahead of every body parser, deliberately: a capture is multiple megabytes, and
 // an unauthorised caller must not make this process buffer one before being
@@ -348,8 +364,31 @@ app.use("/api/stt", createConcurrencyGuard(parsePositiveInteger(process.env.STT_
   backstopMs: CONCURRENCY_SLOT_BACKSTOP_MS
 }));
 setupStt(app, { killSwitch });
+// Depth maps for the selected sphere image (resolveDepthProvider): built-in on a
+// dev server, off in production and the desktop app unless configured. The
+// runtime and weights come from DEPTH_ASSETS_DIR (server/depth-assets.js); a dev
+// server without it serves the runtime from node_modules and the weights come
+// from Hugging Face.
+const depthAssets = mountDepthAssets(app, {
+  assetsDir: process.env.DEPTH_ASSETS_DIR || "",
+  devFallback: process.env.NODE_ENV !== "production" && !process.versions.electron
+});
+const depthChoice = resolveDepthProvider(process.env);
+const depthService = createDepthService({
+  depthUrl: depthChoice.provider === "sidecar" ? depthChoice.url : "",
+  backend: depthChoice.provider === "builtin"
+    ? createBuiltinBackend({
+      dtype: process.env.DEPTH_BUILTIN_DTYPE || "fp32",
+      localOnly: parseBoolean(process.env.DEPTH_BUILTIN_LOCAL_ONLY, false),
+      localModelPath: depthAssets.localModelDir,
+      mock: process.env.NODE_ENV === "test" && parseBoolean(process.env.DEPTH_BUILTIN_MOCK, false)
+    })
+    : null
+});
+depthService.mount(app);
 
-app.get("/api/health", (req, res) => {
+app.get("/api/health", async (req, res) => {
+  const depthAvailable = await depthService.available();
   // Public callers get only what the client reads. The local block is for the box's
   // own tools: `commit` is the checkout (what the client was built from, and whether
   // a deploy landed); `running` is what this Node process booted at, which lags after
@@ -362,7 +401,7 @@ app.get("/api/health", (req, res) => {
       ? {
         service: "surface-browser-mvp-api",
         build: { ...currentGitBuild(), running: GIT_BUILD_AT_BOOT.commit },
-        playwright: isPlaywrightEnabled(),
+        playwright: isPlaywrightUsable(),
         // Counters stay on the localhost-only /admin/live.json.
         imageCache: { enabled: imageProxyCache.enabled },
         genaiPromptCache: { enabled: genAiPromptCache.enabled }
@@ -373,6 +412,13 @@ app.get("/api/health", (req, res) => {
       ...(isLocal ? { provider: getGenAiProvider() } : {})
     },
     stt: { enabled: isSttEnabled() },
+    depth: {
+      enabled: depthAvailable,
+      strength: getNumberSetting("DEPTH_STRENGTH"),
+      provider: depthService.provider,
+      // Where this browser may load the model itself; null = it may not.
+      assets: depthAssets.ort ? { ort: depthAssets.ort, models: depthAssets.models } : null
+    },
     submissions: { enabled: Boolean(SUBMISSIONS_PATH) },
     // Lets a public build skip probing /api/settings, whose 404 reads as an error.
     settings: { enabled: !HIDE_SETTINGS },
@@ -877,6 +923,9 @@ app.listen(PORT, BIND_HOST, () => {
   pruneGeneratedImageFiles(Date.now(), { includeSession: true });
   console.log(`Surface Browser MVP API listening on http://${BIND_HOST}:${PORT}`);
   console.log(formatStartupSettingsSummary());
+  if (DEV_SETTINGS_TOKEN) {
+    console.log(`Settings admin token for other devices (this run only; set SETTINGS_TOKEN in .env to keep one): ${DEV_SETTINGS_TOKEN}`);
+  }
   logGenAiPoolStartup();
 });
 
@@ -905,6 +954,8 @@ for (const event of ["uncaughtException", "unhandledRejection"]) {
 // filenames carry a content hash so they are immutable for a year, while
 // index.html names those hashes and must never be cached, or a deployed fix
 // fails to reach a headset.
+const FRAME_SELF = "frame-ancestors 'self'"; // as in deploy/Caddyfile
+
 function mountStaticClient(distDir) {
   app.use(express.static(distDir, {
     index: false,
@@ -912,6 +963,7 @@ function mountStaticClient(distDir) {
     setHeaders(res, filePath) {
       if (filePath.endsWith(".html")) {
         res.setHeader("cache-control", "no-cache");
+        res.setHeader("content-security-policy", FRAME_SELF);
       }
     }
   }));
@@ -921,6 +973,7 @@ function mountStaticClient(distDir) {
   // instead of answering an API call with the HTML shell.
   app.get(/^\/(?!api\/).*$/, (req, res, next) => {
     res.setHeader("cache-control", "no-cache");
+    res.setHeader("content-security-policy", FRAME_SELF);
     res.sendFile(path.join(distDir, "index.html"), (err) => {
       if (err) {
         next(err);
@@ -1192,6 +1245,8 @@ function getSettingsMeta() {
   return {
     generatedImagesDir: getGeneratedImagesDirDisplayPath(),
     recommendedSteps: recommendedStepsSummary(),
+    recommendedStrength: recommendedStrengthSummary(),
+    chromium: { ...getChromiumStatus(), installCommand: CHROMIUM_INSTALL_COMMAND },
     emojiTexts: getGenAiVaryModifierPhraseMap()
   };
 }

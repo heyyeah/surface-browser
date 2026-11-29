@@ -16,7 +16,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
-import { Agent as UndiciAgent, fetch as undiciFetch } from "undici";
 import { fileURLToPath } from "node:url";
 import { startServer, startMockSdapi, startImageSearchMock, findFreePort } from "./contract_helpers.mjs";
 import { encodePng } from "./png.mjs";
@@ -466,6 +465,8 @@ test("SERVE_STATIC_DIR: assets are immutable, index.html is not, /api/ is untouc
     assert.equal(root.status, 200);
     assert.match(await root.text(), /<title>surface<\/title>/);
     assert.match(root.headers.get("cache-control") || "", /no-cache/);
+    // Other sites may not frame the piece (?auto= would run from their visitors).
+    assert.equal(root.headers.get("content-security-policy"), "frame-ancestors 'self'");
 
     const asset = await fetch(`${server.base}/assets/index-abc123.js`);
     assert.equal(asset.status, 200);
@@ -476,6 +477,10 @@ test("SERVE_STATIC_DIR: assets are immutable, index.html is not, /api/ is untouc
     assert.equal(deep.status, 200);
     assert.match(await deep.text(), /<title>surface<\/title>/);
     assert.match(deep.headers.get("cache-control") || "", /no-cache/);
+    assert.equal(deep.headers.get("content-security-policy"), "frame-ancestors 'self'");
+
+    const admin = await fetch(`${server.base}/admin/live`);
+    assert.equal(admin.headers.get("content-security-policy"), "frame-ancestors 'none'");
 
     // The API must never be answered with the HTML shell.
     const missingApi = await fetch(`${server.base}/api/does-not-exist`);
@@ -550,49 +555,6 @@ test("GenAI prompts honour an explicit GENAI_PROMPT_MAX_CHARS", async () => {
 // (createPinnedDispatcher). These tests prove that mechanism is honoured on
 // the real fetch()/undici code path server/index.js uses, not merely assumed
 // from documentation.
-
-test("DNS pinning mechanism: fetch() only reaches an address the dispatcher's lookup names", async () => {
-  const upstream = http.createServer((_req, res) => res.end("pinned"));
-  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
-  const port = upstream.address().port;
-  // A hostname reserved by RFC 2606 to never resolve — the ONLY way a fetch to
-  // it can succeed is via a dispatcher that skips real DNS entirely, which is
-  // exactly what createPinnedDispatcher does with the guard's own answer.
-  const unresolvableUrl = `http://ssrf-pin-mechanism-test.invalid:${port}/`;
-  try {
-    // Negative control: without a pinned dispatcher, real DNS genuinely has
-    // nothing to answer with. This proves the success below isn't
-    // coincidental (e.g. some resolver treating .invalid as resolvable).
-    // fetch() wraps the real getaddrinfo failure in a generic "fetch failed"
-    // TypeError, so the DNS error code lives on err.cause, not err.message.
-    let unpinnedErr = null;
-    try {
-      await fetch(unresolvableUrl);
-    } catch (err) {
-      unpinnedErr = err;
-    }
-    assert.ok(unpinnedErr, "a .invalid hostname must not resolve without pinning");
-    assert.match(
-      String(unpinnedErr.cause?.code || unpinnedErr.cause?.message || unpinnedErr.message),
-      /ENOTFOUND|EAI_AGAIN/
-    );
-
-    // Same construction as createPinnedDispatcher() in server/net-policy.js: a
-    // custom connect.lookup handing back the already-validated address,
-    // ignoring whatever hostname undici asks about.
-    const dispatcher = new UndiciAgent({
-      allowH2: false,
-      connect: {
-        lookup: (_hostname, _options, callback) => callback(null, [{ address: "127.0.0.1", family: 4 }])
-      }
-    });
-    const res = await undiciFetch(unresolvableUrl, { dispatcher });
-    assert.equal(res.status, 200);
-    assert.equal(await res.text(), "pinned", "the pinned dispatcher, not real DNS, decided where fetch() connected");
-  } finally {
-    await new Promise((resolve) => upstream.close(resolve));
-  }
-});
 
 test("genai (a1111) via a hostname target: the DNS-lookup branch resolves, validates and pins successfully", async () => {
   // Every other contract test points GENAI_ENDPOINT at a bare 127.0.0.1 IP

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-headset/
 .DS_Store
 .env
 server/settings.local.json
@@ -33,3 +34,6 @@ server/live-stats.json
 __pycache__/
 server/queries.jsonl
 server/*.tmp
+
+# Depth spike outputs (scripts/depth-spike)
+depth-results/

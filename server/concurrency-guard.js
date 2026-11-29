@@ -72,7 +72,10 @@ export function createConcurrencyGuard(max, perClientMax = 0, { waitMs = 0, clie
       admit(client, res, next);
       return;
     }
-    if (!waitMs || waiters.length >= max) {
+    // One client may take at most half the queue, so a burst from it can't turn
+    // everyone else away at once.
+    const queuedForClient = waiters.filter((w) => w.client === client).length;
+    if (!waitMs || waiters.length >= max || queuedForClient >= Math.ceil(max / 2)) {
       refuse(res);
       return;
     }

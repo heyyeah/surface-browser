@@ -75,7 +75,8 @@ async function fetchBlobLimited(url, attempt) {
   }
 }
 
-function loadProxiedTexture(url, onLoad, onError) {
+// `onBlob` gets the fetched bytes (proxied URLs only); the depth spike reuses them.
+function loadProxiedTexture(url, onLoad, onError, { onBlob } = {}) {
   if (!url.startsWith("/api/proxy/image")) {
     textureLoader.load(url, (texture) => {
       rememberImage(url, texture);
@@ -90,6 +91,7 @@ function loadProxiedTexture(url, onLoad, onError) {
           setTimeout(() => tryFetch(attempt + 1), retryDelay(attempt));
           return;
         }
+        onBlob?.(blob);
         const objectUrl = URL.createObjectURL(blob);
         textureLoader.load(
           objectUrl,

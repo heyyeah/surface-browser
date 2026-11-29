@@ -22,7 +22,8 @@ import {
   readResponseBuffer
 } from "./net-policy.js";
 import { logApiQuery } from "./query-log.js";
-import { DEFAULT_LIMIT } from "./settings.js";
+import { DEFAULT_LIMIT, getBooleanSetting } from "./settings.js";
+import { getChromiumStatus, setExternalRendererPresent } from "./chromium-status.js";
 import {
   CHROMIUM_LAUNCH_OPTIONS,
   CONTEXT_LOCKDOWN_OPTIONS,
@@ -100,7 +101,9 @@ export function extractCacheKey(sourceUrl, query) {
   }
   const limit = clampNumber(query.limit, 1, DEFAULT_LIMIT, DEFAULT_LIMIT);
   const threshold = clampNumber(query.threshold, 1, 30, DEFAULT_THRESHOLD);
-  return `${sourceUrl}|${limit}|${threshold}|${fallbackMode}`;
+  // Renderer state is part of the key: a page cached as plain HTML before Chromium
+  // was installed or ticked must not hide the rendered result for 24 h.
+  return `${sourceUrl}|${limit}|${threshold}|${fallbackMode}|${isPlaywrightUsable() ? "r" : "-"}`;
 }
 
 export function readCachedExtract(key) {
@@ -422,8 +425,14 @@ export const RENDER_TIMINGS = Object.freeze({
   maxInFlight: PLAYWRIGHT_UPSTREAM_CONCURRENCY
 });
 
+// The setting (env, saved override, or the installed-browser default).
 export function isPlaywrightEnabled() {
-  return process.env.PLAYWRIGHT_ENABLED !== "0";
+  return getBooleanSetting("PLAYWRIGHT_ENABLED");
+}
+
+// Enabled and a browser is there to launch: what health reports.
+export function isPlaywrightUsable() {
+  return isPlaywrightEnabled() && getChromiumStatus().usable;
 }
 
 const sharedChromium = createSharedBrowser({
@@ -540,6 +549,7 @@ export {
 
 export function setPageRenderer(renderer) {
   externalPageRenderer = renderer;
+  setExternalRendererPresent(Boolean(renderer));
 }
 
 export function renderCollectArgs(limit) {

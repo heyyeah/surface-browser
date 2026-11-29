@@ -46,12 +46,6 @@ function driver({ appState = APP_STATE_INSIDE_SPHERE, genAiAvailable = true, ena
   return d;
 }
 
-test("the app-state strings are the ones the app actually uses", () => {
-  // The trackpad module once shipped broken because it retyped these. Anchor them.
-  assert.equal(APP_STATE_INSIDE_SPHERE, AppState.INSIDE_SPHERE);
-  assert.equal(APP_STATE_TUNNEL, AppState.TUNNEL);
-});
-
 test("dragging up zooms in, and the travel accumulates from the anchor", () => {
   const d = driver();
   d.event("down", 400, 400);

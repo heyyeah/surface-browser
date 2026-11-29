@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { clampNumber, parseBoolean, resolveFilePath } from "./env.js";
 import { ProviderConfigError } from "./errors.js";
+import { getChromiumStatus } from "./chromium-status.js";
 import { GENAI_DEFAULT_ENDPOINTS, GENAI_PROVIDER_ENDPOINT_KEYS, GENAI_PROVIDERS } from "../shared/genai-provider-table.js";
 
 export const DEFAULT_LIMIT = 15;
@@ -26,6 +27,15 @@ export function replaceSettingsOverrides(nextOverrides) {
 }
 
 export const SETTING_DEFINITIONS = Object.freeze({
+  // Render pages whose HTML has no images in headless Chromium. Defaults to on
+  // exactly when a browser is there to launch (a getter, so installing Chromium
+  // flips the default without a restart); an env value or saved choice wins.
+  PLAYWRIGHT_ENABLED: {
+    get defaultValue() {
+      return getChromiumStatus().usable;
+    },
+    type: "boolean"
+  },
   IMAGE_SEARCH_PROVIDER: { defaultValue: "ddg", type: "imageSearchProvider" },
   IMAGE_SEARCH_ENDPOINT: { defaultValue: "", type: "url" },
   SERPER_API_KEY: { defaultValue: "", type: "secret" },
@@ -54,6 +64,7 @@ export const SETTING_DEFINITIONS = Object.freeze({
   GENAI_DRAWTHINGS_GUIDANCE_EMBED: { defaultValue: 5, type: "optionalNumber", min: 0.1, max: 30 },
   GENAI_VARIATION_STRENGTH_MIN: { defaultValue: 0.95, type: "number", min: 0, max: 1 },
   GENAI_VARIATION_STRENGTH_MAX: { defaultValue: 1, type: "number", min: 0, max: 1 },
+  GENAI_VARIATION_STRENGTH_RECOMMENDED: { defaultValue: false, type: "boolean" },
   GENAI_VARY_SEED_MODE: { defaultValue: "fresh", type: "genAiVarySeedMode" },
   GENAI_VARY_MODIFIERS: { defaultValue: "🧊 🌶️ 🦄 🎆 🍦 🧀 🌹 😎 🪩 🦦 🦘 ❄️ 🌊 🌕 🌲 🍌 💡 🕯️ 🚿", type: "string" },
   GENAI_VARY_MODIFIER_MODE: { defaultValue: "per-image", type: "genAiVaryModifierMode" },
@@ -76,6 +87,9 @@ export const SETTING_DEFINITIONS = Object.freeze({
   AUTO_ADVANCE_PAID_IDLE_HOPS: { defaultValue: 0, type: "integer", min: 0, max: 100 },
   SHOW_STATUS_FOOTER: { defaultValue: true, type: "boolean" },
   SHOW_IMAGE_LIST: { defaultValue: true, type: "boolean" },
+  // Relief on the selected sphere image, as a fraction of its distance. 0 = off.
+  // Only has an effect where a depth service runs (DEPTH_URL).
+  DEPTH_STRENGTH: { defaultValue: 0.3, type: "number", min: 0, max: 0.5 },
   // Whether the image list's generated rows are clickable links. Off makes them
   // inert text, so a visitor cannot hand out a same-origin URL pointing at one
   // specific generated image.

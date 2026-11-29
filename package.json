@@ -8,6 +8,7 @@
     "dev:api": "node server/index.js",
     "build": "vite build",
     "preview": "vite preview",
+    "headset": "node scripts/headset.mjs",
     "bakeoff": "node scripts/genai_bakeoff.mjs",
     "test": "node --test --test-concurrency=1 scripts/*.test.mjs",
     "deps:check": "npm audit --omit=dev; npm outdated"

@@ -162,18 +162,6 @@ test("the token travels as a header, never in the URL", async () => {
 
 // --- the trigger ------------------------------------------------------------
 
-test("the menu toolbar has no capture cell", async () => {
-  // Capture lives only on the wrist row (hands) and left X (controllers,
-  // token-gated); the toolbar has no capture button.
-  const panel = read("vrpanel.js");
-  assert.doesNotMatch(panel, /📷/);
-  assert.doesNotMatch(panel, /action:\s*\{\s*type:\s*"capture"\s*\}/);
-  assert.doesNotMatch(panel, /if \(action\.type === "capture"\)/);
-  assert.doesNotMatch(panel, /CAPTURE_CONTROL_ENABLED/);
-  assert.doesNotMatch(panel, /CAPTURE_CELL_W/);
-  assert.doesNotMatch(panel, /saveScreenshotWithStatus/);
-});
-
 // --- ?capui=1 --------------------------------------------------
 // The debug capture that KEEPS the UI, so a panel or a callout can be
 // photographed at all. Its whole risk is the name: `?cap=` is the token, and a

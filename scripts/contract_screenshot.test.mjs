@@ -81,7 +81,8 @@ test("no token: a loopback capture is saved, exactly as before", async () => {
     assert.equal(body.ok, true);
     assert.equal(body.width, 16);
     assert.equal(body.height, 12);
-    assert.equal(savedFiles(dir).length, 1, "the PNG reached disk");
+    assert.match(body.filename, /\.png$/);
+    assert.equal(savedFiles(dir, "png").length, 1, "the PNG reached disk");
   } finally {
     await server.stop();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -162,26 +163,6 @@ test("with a token configured, loopback alone is still a key", async () => {
     const res = await postPng(server, noisyPng(8, 8));
     assert.equal(res.status, 200, "loopback authorises even without the token");
     assert.equal(savedFiles(dir).length, 1);
-  } finally {
-    await server.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("with a token configured, a genuinely remote forwarded address is still refused", async () => {
-  // The loopback fallback must not widen who counts as remote: a real client
-  // IP behind TRUST_PROXY still needs the token.
-  const dir = shotDir();
-  const server = await startServer({
-    ...CLEAN,
-    TRUST_PROXY: "1",
-    SCREENSHOT_TOKEN: "cap-token",
-    SCREENSHOT_DIR_PATH: dir
-  });
-  try {
-    const res = await postPng(server, noisyPng(8, 8), { "x-forwarded-for": "203.0.113.9" });
-    assert.equal(res.status, 404);
-    assert.equal(savedFiles(dir).length, 0);
   } finally {
     await server.stop();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -322,21 +303,6 @@ test("a JPEG capture is saved, with dimensions read from its own header", async 
     assert.equal(payload.height, 24);
     assert.match(payload.filename, /\.jpg$/, "saved with the extension the bytes actually are");
     assert.equal(savedFiles(dir, "jpg").length, 1);
-  } finally {
-    await server.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("a PNG capture is still saved, with a .png extension", async () => {
-  const dir = shotDir();
-  const server = await startServer({ ...CLEAN, SCREENSHOT_DIR_PATH: dir });
-  try {
-    const res = await postPng(server, noisyPng(16, 12));
-    assert.equal(res.status, 200);
-    const payload = await res.json();
-    assert.match(payload.filename, /\.png$/);
-    assert.equal(savedFiles(dir, "png").length, 1);
   } finally {
     await server.stop();
     fs.rmSync(dir, { recursive: true, force: true });

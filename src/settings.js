@@ -57,6 +57,8 @@ const DEFAULT_GENAI_COUNT = 5;
 // widget; secrets show a masked placeholder that must never be round-tripped
 // back on save.
 const FIELDS = {
+  // Web pages
+  PLAYWRIGHT_ENABLED: { control: "checkbox" },
   // Image search
   IMAGE_SEARCH_PROVIDER: { control: "select", options: IMAGE_SEARCH_PROVIDERS },
   IMAGE_SEARCH_ENDPOINT: { control: "text", placeholder: "http://127.0.0.1:9000/search/images" },
@@ -86,6 +88,7 @@ const FIELDS = {
   GENAI_DRAWTHINGS_GUIDANCE_EMBED: { control: "number", min: 0.1, max: 30, step: 0.1, optional: true },
   GENAI_VARIATION_STRENGTH_MIN: { control: "number", min: 0, max: 1, step: 0.05 },
   GENAI_VARIATION_STRENGTH_MAX: { control: "number", min: 0, max: 1, step: 0.05 },
+  GENAI_VARIATION_STRENGTH_RECOMMENDED: { control: "checkbox" },
   GENAI_VARY_SEED_MODE: { control: "select", options: GENAI_VARY_SEED_MODES },
   GENAI_VARY_MODIFIERS: { control: "text" },
   GENAI_VARY_MODIFIER_TEXTS: { control: "textarea" },
@@ -94,6 +97,7 @@ const FIELDS = {
   GENAI_VARY_MODIFIER_PAYLOAD: { control: "select", options: GENAI_VARY_MODIFIER_PAYLOADS },
   SHOW_STATUS_FOOTER: { control: "checkbox" },
   SHOW_IMAGE_LIST: { control: "checkbox" },
+  DEPTH_STRENGTH: { control: "number", min: 0, max: 0.5, step: 0.05 },
   LOG_API_QUERIES: { control: "checkbox" }
 };
 
@@ -797,6 +801,13 @@ function buildGenAiSection() {
   strengths.appendChild(buildField("GENAI_VARIATION_STRENGTH_MAX", "Variation strength max"));
   strengths.appendChild(buildField("GENAI_VARY_SEED_MODE", "Variation seed mode"));
   foldBody.appendChild(strengths);
+  if (settingSupported("GENAI_VARIATION_STRENGTH_RECOMMENDED")) {
+    foldBody.appendChild(buildField(
+      "GENAI_VARIATION_STRENGTH_RECOMMENDED",
+      "Recommended strength for known models (Draw Things, a1111)",
+      settingsMeta?.recommendedStrength || ""
+    ));
+  }
 
   const modifiers = makeEl("div", "settings-field-row is-aligned");
   modifiers.appendChild(buildField("GENAI_VARY_MODIFIER_MODE", "Emoji mode"));
@@ -841,6 +852,31 @@ function buildGenAiSection() {
   });
   applyProviderVisibility();
 
+  return section;
+}
+
+function buildPagesSection() {
+  const section = makeEl("section", "settings-section");
+  section.appendChild(makeEl("h3", null, { text: "Web pages" }));
+  const chromium = settingsMeta?.chromium;
+  // The desktop app renders with its own Electron, so there is nothing to install.
+  const hint = chromium?.via === "app"
+    ? "Uses the app's built-in browser."
+    : "For pages whose HTML has no images (built by JavaScript). Slower: a few seconds per page.";
+  section.appendChild(buildField("PLAYWRIGHT_ENABLED", "Render JavaScript-heavy pages with Chromium", hint));
+  const install = makeEl("div", "settings-hint settings-install-hint");
+  install.appendChild(document.createTextNode("Chromium isn't installed. In a terminal, from the repository folder, run "));
+  install.appendChild(makeEl("code", null, { text: chromium?.installCommand || "" }));
+  install.appendChild(document.createTextNode(
+    " (about 150 MB, shared by every checkout). It works as soon as the download finishes; no restart needed."
+  ));
+  section.appendChild(install);
+  const checkbox = inputs.PLAYWRIGHT_ENABLED.input;
+  const applyInstallHint = () => {
+    install.hidden = !(checkbox.checked && chromium && !chromium.usable);
+  };
+  checkbox.addEventListener("change", applyInstallHint);
+  applyInstallHint();
   return section;
 }
 
@@ -900,6 +936,11 @@ function buildInterfaceSection() {
     "Show image list (flat mode)",
     "Lists every extracted image URL and its link under the canvas on desktop. Not shown in VR."
   ));
+  section.appendChild(buildField(
+    "DEPTH_STRENGTH",
+    "Depth relief (0 = off)",
+    "Relief on the selected sphere image, 0–0.5. Needs the depth service (scripts/depth-spike/depth_server.py). Reload the page after changing it."
+  ));
   return section;
 }
 
@@ -934,6 +975,9 @@ function buildBody() {
   genAiEndpointDirtyProviders = new Set();
   const body = makeEl("div", "settings-body");
   body.appendChild(buildInterfaceSection());
+  if (settingSupported("PLAYWRIGHT_ENABLED")) {
+    body.appendChild(buildPagesSection());
+  }
   body.appendChild(buildImageSearchSection());
   body.appendChild(buildGenAiSection());
   body.appendChild(buildDiagnosticsSection());

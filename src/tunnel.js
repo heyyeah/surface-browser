@@ -3,6 +3,7 @@
 
 import * as THREE from "three";
 import { loadProxiedTexture } from "./proxied-texture.js";
+import { requestDepth } from "./depth.js";
 import { xrHeadCamera } from "./xr-head-camera.js";
 import {
   IMAGE_SPAWN_SPACING_RINGS,
@@ -429,7 +430,9 @@ function spawnPanel(item, index) {
       // Only attach tunnel panels after a real texture loads. A visible failure
       // tile reads as a placeholder in motion, especially for image search.
       disposeDetachedImagePanel(root, mesh);
-    }
+    },
+    // Depth spike: a no-op without ?depth=. Computed now, shown in the sphere.
+    { onBlob: (blob) => requestDepth(item.imageUrl, { blob }) }
   );
 }
 
