@@ -544,3 +544,39 @@ test("with a baked pack: one key draws from both, and bytes already baked are no
     assert.deepEqual(stores, ["baked", "baked", "grown", "grown"]);
   });
 });
+
+test("a failed grown delete still stops serving the baked image hidden with it", { skip: process.getuid?.() === 0 && "root ignores the read-only dir" }, async () => {
+  const seedDir = tempDir("grow");
+  await withGrowServer({ growDir: seedDir, env: ALL_FROM_POOL }, async ({ server }) => {
+    await postGenAi(server, { prompt: BOOKMARK, count: 2 });
+  });
+  const packDir = path.join(tempDir("pack-parent"), "v1");
+  fs.cpSync(seedDir, packDir, { recursive: true });
+  const growDir = tempDir("grow");
+  await withGrowServer({ growDir, env: { GENAI_POOL_DIR: packDir, GENAI_POOL_FRESH_MIN: "2", GENAI_POOL_FRESH_MAX: "2" } }, async ({ server }) => {
+    await postGenAi(server, { prompt: BOOKMARK, count: COUNT });
+  });
+
+  await withGrowServer({ growDir, env: { GENAI_POOL_DIR: packDir, ...ALL_FROM_POOL } }, async ({ server }) => {
+    const members = async () => (await (await fetch(`${server.base}/api/pool/members`)).json()).keys.flatMap((key) => key.members);
+    const before = await members();
+    const baked = before.find((m) => m.store === "baked");
+    const grown = before.find((m) => m.store === "grown");
+    assert.ok(baked && grown);
+    // The grown manifest cannot be rewritten; the suppression file can.
+    fs.chmodSync(growDir, 0o500);
+    try {
+      const res = await fetch(`${server.base}/api/pool/suppress`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ids: [baked.id, grown.id], suppressed: true })
+      });
+      assert.equal(res.status, 500);
+    } finally {
+      fs.chmodSync(growDir, 0o700);
+    }
+    const after = await members();
+    assert.equal(after.find((m) => m.id === baked.id).suppressed, true, "the live pool was rebuilt");
+    assert.equal(after.find((m) => m.id === grown.id).suppressed, false);
+  });
+});

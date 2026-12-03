@@ -213,7 +213,7 @@ export async function varyImagesViaSdApi({ provider, prompt, negativePrompt, cou
   return items.slice(0, count);
 }
 
-export async function generateImagesViaFal({ prompt, count, seed = null }) {
+export async function generateImagesViaFal({ prompt, count, seed = null, signal = null }) {
   if (!getFalApiKey()) {
     throw new ProviderConfigError("GENAI_API_KEY or FAL_KEY is required for GENAI_PROVIDER=fal");
   }
@@ -233,7 +233,7 @@ export async function generateImagesViaFal({ prompt, count, seed = null }) {
   }
   addFalOptionalInputs(input, capabilities, "text");
 
-  const payload = await callFalModel(capabilities.textModel, input, "fal txt2img");
+  const payload = await callFalModel(capabilities.textModel, input, "fal txt2img", signal);
   return normalizeGenAiPayload(payload.images || payload, {
     limit: count,
     provider: "fal",
@@ -249,7 +249,7 @@ export async function generateImagesViaFal({ prompt, count, seed = null }) {
   });
 }
 
-export async function varyImagesViaFal({ prompt, count, sourceRecord, seed = null, strengths = null, modifierSeed = null, modifierIndexBase = 0 }) {
+export async function varyImagesViaFal({ prompt, count, sourceRecord, seed = null, strengths = null, modifierSeed = null, modifierIndexBase = 0, signal = null }) {
   if (!getFalApiKey()) {
     throw new ProviderConfigError("GENAI_API_KEY or FAL_KEY is required for GENAI_PROVIDER=fal");
   }
@@ -325,7 +325,7 @@ export async function varyImagesViaFal({ prompt, count, sourceRecord, seed = nul
     input.seed = fixedSeed ? baseSeed : baseSeed + items.length;
     addFalOptionalInputs(input, capabilities, "image");
 
-    const payload = await callFalModel(capabilities.imageModel, input, "fal img2img");
+    const payload = await callFalModel(capabilities.imageModel, input, "fal img2img", signal);
     const normalized = await normalizeGenAiPayload(payload.images || payload, {
       limit: 1,
       provider: "fal",
@@ -348,7 +348,7 @@ export async function varyImagesViaFal({ prompt, count, sourceRecord, seed = nul
   return items.slice(0, count);
 }
 
-async function callFalModel(model, input, label) {
+async function callFalModel(model, input, label, signal = null) {
   const response = await fetchWithTimeout(
     buildFalModelUrl(model),
     {
@@ -358,7 +358,8 @@ async function callFalModel(model, input, label) {
         "content-type": "application/json",
         "accept": "application/json"
       },
-      body: JSON.stringify(input)
+      body: JSON.stringify(input),
+      ...(signal ? { signal } : {})
     },
     getIntegerSetting("GENAI_TIMEOUT_MS"),
     {

@@ -20,10 +20,11 @@ export function initSettings() {
   museumSafeBlockedTerms = loadMuseumSafeBlocklist();
 }
 
-// PUT /api/settings: adopt a validated override set and persist it.
+// PUT /api/settings: persist a validated override set, then adopt it. Written
+// first so a failed write (it throws) leaves the running settings unchanged.
 export function replaceSettingsOverrides(nextOverrides) {
+  writeSettingsOverrides(nextOverrides);
   settingsOverrides = nextOverrides;
-  writeSettingsOverrides(settingsOverrides);
 }
 
 export const SETTING_DEFINITIONS = Object.freeze({
@@ -114,7 +115,9 @@ export function loadSettingsOverrides() {
     if (err.code === "ENOENT") {
       return {};
     }
-    console.warn(`Ignoring invalid settings overrides: ${err.message}`);
+    // Every saved setting reverts to its env/default value until this is fixed,
+    // and the next save from /settings overwrites the file.
+    console.error(`SETTINGS NOT LOADED: ${resolveFilePath(SETTINGS_FILE_PATH)} is unreadable (${err.message}); running on env and defaults only`);
     return {};
   }
 }
@@ -134,8 +137,24 @@ export function loadMuseumSafeBlocklist() {
 export function writeSettingsOverrides(overrides) {
   // SETTINGS_FILE_PATH may point outside the checkout, so the directory may not
   // exist yet.
-  fs.mkdirSync(path.dirname(resolveFilePath(SETTINGS_FILE_PATH)), { recursive: true });
-  fs.writeFileSync(SETTINGS_FILE_PATH, `${JSON.stringify(overrides, null, 2)}\n`);
+  const filePath = resolveFilePath(SETTINGS_FILE_PATH);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  // tmp + rename: a torn file would load as no overrides at all. The file holds
+  // API keys, so the replacement keeps the old file's mode.
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  let mode = 0o600;
+  try {
+    mode = fs.statSync(filePath).mode & 0o777;
+  } catch {
+    // No file yet.
+  }
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(overrides, null, 2)}\n`, { mode });
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 export function getSettingSource(key) {
@@ -166,51 +185,27 @@ export function getRawSetting(key) {
 }
 
 export function getStringSetting(key) {
-  return String(getRawSetting(key) ?? "").trim();
+  return getLayerStringSetting(getRawSetting, key);
 }
 
 export function getIntegerSetting(key) {
-  const definition = SETTING_DEFINITIONS[key];
-  return clampNumber(getRawSetting(key), definition.min ?? 0, definition.max ?? Number.MAX_SAFE_INTEGER, definition.defaultValue);
+  return getLayerIntegerSetting(getRawSetting, key);
 }
 
 export function getNumberSetting(key) {
-  const definition = SETTING_DEFINITIONS[key];
-  const parsed = Number(getRawSetting(key));
-  if (!Number.isFinite(parsed)) {
-    return definition.defaultValue;
-  }
-  return Math.min(definition.max ?? Number.MAX_VALUE, Math.max(definition.min ?? 0, parsed));
+  return getLayerNumberSetting(getRawSetting, key);
 }
 
 export function getOptionalIntegerSetting(key) {
-  const value = getRawSetting(key);
-  if (value === undefined || value === null || value === "") {
-    return null;
-  }
-  const definition = SETTING_DEFINITIONS[key];
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return null;
-  }
-  return Math.min(definition.max ?? Number.MAX_SAFE_INTEGER, Math.max(definition.min ?? 1, Math.floor(parsed)));
+  return getLayerOptionalIntegerSetting(getRawSetting, key);
 }
 
 export function getOptionalNumberSetting(key) {
-  const value = getRawSetting(key);
-  if (value === undefined || value === null || value === "") {
-    return null;
-  }
-  const definition = SETTING_DEFINITIONS[key];
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return null;
-  }
-  return Math.min(definition.max ?? Number.MAX_VALUE, Math.max(definition.min ?? 0, parsed));
+  return getLayerOptionalNumberSetting(getRawSetting, key);
 }
 
 export function getBooleanSetting(key) {
-  return parseBoolean(getRawSetting(key), SETTING_DEFINITIONS[key]?.defaultValue || false);
+  return getLayerBooleanSetting(getRawSetting, key);
 }
 
 export function isMuseumSafeEnabled() {
@@ -238,7 +233,7 @@ export function getGenAiApiKey() {
 }
 
 export function getFalApiKey() {
-  return getStringSetting("GENAI_API_KEY") || getStringSetting("FAL_KEY");
+  return getLayerFalApiKey(getRawSetting);
 }
 
 export function getFalTextModel() {
@@ -649,31 +644,11 @@ export function getGenAiVaryModifierPayload() {
 }
 
 export function getImageSearchProvider() {
-  const configuredProvider = normalizeImageSearchProvider(getStringSetting("IMAGE_SEARCH_PROVIDER"));
-  if (configuredProvider) {
-    return configuredProvider;
-  }
-  if (getStringSetting("IMAGE_SEARCH_ENDPOINT")) {
-    return "custom";
-  }
-  if (getStringSetting("SERPER_API_KEY")) {
-    return "serper";
-  }
-  if (getStringSetting("BRAVE_SEARCH_API_KEY")) {
-    return "brave";
-  }
-  return "ddg";
+  return getLayerImageSearchProvider(getRawSetting);
 }
 
 export function getGenAiProvider() {
-  const configuredProvider = normalizeGenAiProvider(getStringSetting("GENAI_PROVIDER"));
-  if (configuredProvider) {
-    return configuredProvider;
-  }
-  if (getStringSetting("GENAI_ENDPOINT")) {
-    return "custom";
-  }
-  return "disabled";
+  return getLayerGenAiProvider(getRawSetting);
 }
 
 export function getGenAiVarySeedMode() {
@@ -719,8 +694,7 @@ export function getLegacyGenAiEndpoint(provider) {
 }
 
 export function getProviderEndpoint(provider) {
-  const key = getProviderEndpointSettingKey(provider);
-  return key ? getStringSetting(key) : "";
+  return getLayerProviderEndpoint(getRawSetting, provider);
 }
 
 export function getLayerProviderEndpoint(readRawSetting, provider) {

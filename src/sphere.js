@@ -2,7 +2,7 @@
 // activation, exit, and per-frame placement.
 
 import * as THREE from "three";
-import { loadProxiedTexture } from "./proxied-texture.js";
+import { loadProxiedTexture, proxiedImageUrl } from "./proxied-texture.js";
 import { xrHeadCamera } from "./xr-head-camera.js";
 import {
   SPHERE_IDLE_COLOR,
@@ -51,6 +51,7 @@ import { clamp, disposeMaterial } from "./helpers.js";
 import { DEBUG_UI } from "./config.js";
 import { setStatus, sphereIdentityForItem, isStatusFooterEnabled } from "./ui.js";
 import { t } from "./i18n.js";
+import { drawRoundedRect } from "./ui-icons.js";
 import { getRingVectorsAtIndex, setTunnelClipPlane, setTunnelRenderState } from "./tunnel.js";
 import { buildCurvedPlaneGeometry } from "./curved-plane-geometry.js";
 import {
@@ -256,11 +257,6 @@ function getSpherePanelLayout(width, height) {
 function smoothstep(t) {
   const clamped = clamp(t, 0, 1);
   return clamped * clamped * (3 - (2 * clamped));
-}
-
-function smootherstep(t) {
-  const clamped = clamp(t, 0, 1);
-  return clamped * clamped * clamped * (clamped * ((clamped * 6) - 15) + 10);
 }
 
 function buildSpherePanelGeometry(radius, layout, border = false, grid = null) {
@@ -527,7 +523,7 @@ function drawSphereCaption(panel, text) {
     return;
   }
   ctx.fillStyle = "rgba(7, 12, 20, 0.78)";
-  roundRectPath(ctx, 4, 6, w - 8, h - 12, 16);
+  drawRoundedRect(ctx, 4, 6, w - 8, h - 12, 16);
   ctx.fill();
   ctx.strokeStyle = "rgba(83, 169, 255, 0.42)";
   ctx.lineWidth = 2;
@@ -548,17 +544,6 @@ function drawSphereCaption(panel, text) {
     : 0;
   ctx.fillText(text, (w / 2) + visualCenterOffset, h / 2 + 2);
   caption.texture.needsUpdate = true;
-}
-
-function roundRectPath(ctx, x, y, w, h, radius) {
-  const r = Math.min(radius, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
 }
 
 // Show the identity caption only under the currently aimed panel; hide the
@@ -743,9 +728,7 @@ function loadSpherePanelTexture(panel, item, itemIndex) {
     requestDepth(item.imageUrl, { priority: true });
   }
 
-  const proxyUrl = item.imageUrl.startsWith("data:image/") || item.imageUrl.startsWith("/")
-    ? item.imageUrl
-    : `/api/proxy/image?url=${encodeURIComponent(item.imageUrl)}`;
+  const proxyUrl = proxiedImageUrl(item.imageUrl);
   loadProxiedTexture(
     proxyUrl,
     (texture) => {
@@ -1071,10 +1054,6 @@ function getSelectedSphereNavigationRequest(panelIndex = state.sphereSelectedInd
   return null;
 }
 
-function getSelectedSphereLink() {
-  return getSelectedSphereNavigationRequest()?.query || null;
-}
-
 function getSphereNavigationRequest(panelIndex = state.sphereSelectedIndex) {
   const selectedRequest = getSelectedSphereNavigationRequest(panelIndex);
   if (selectedRequest) {
@@ -1088,10 +1067,6 @@ function getSphereNavigationRequest(panelIndex = state.sphereSelectedIndex) {
     };
   }
   return null;
-}
-
-function getSphereNavigationTarget() {
-  return getSphereNavigationRequest()?.query || null;
 }
 
 function markSphereInteraction() {
@@ -1234,7 +1209,7 @@ function applyPausedIrisCoupling(deltaPitch, deltaYaw) {
 // Every rotation writer calls this with the same (deltaPitch, deltaYaw) it just
 // applied to sphereOrientation: the momentum path in updateSphereAnimation()
 // (sticks, arrow keys, microgesture nudge, every coasting frame of a throw),
-// applySphereGrabRotation() and applySpherePointerRotation(). So the
+// applySphereGrabRotation(). So the
 // differential exists whenever the sphere turns, from any source, in the
 // direction it is turning.
 //
@@ -1267,38 +1242,10 @@ function advanceSphereTextureCycle(radians) {
   }
 }
 
-function applySpherePointerRotation(deltaPitch, deltaYaw) {
-  if (
-    state.appState !== AppState.INSIDE_SPHERE
-    || state.irisForming
-    || (!deltaPitch && !deltaYaw)
-  ) {
-    return false;
-  }
-  _pointerRotX.setFromAxisAngle(AXIS_X, deltaPitch);
-  _pointerRotY.setFromAxisAngle(AXIS_Y, deltaYaw);
-  sphereOrientation.premultiply(_pointerRotX);
-  sphereOrientation.premultiply(_pointerRotY);
-  sphereOrientation.normalize();
-  sphereContentGroup.quaternion.copy(sphereOrientation);
-  applyManualLayerDifferential(deltaPitch, deltaYaw);
-  state.sphereXRotSpeed = 0;
-  state.sphereYRotSpeed = 0;
-  state.sphereZRotSpeed = 0;
-  // A mouse drag has no momentum model, so it also hands the coast back to the
-  // stick constant; nothing here inherits a throw's tail.
-  state.sphereCoastTauS = SPHERE_COAST_TAU_STICK_S;
-  state.sphereRotationInputActive = true;
-  markSphereInteraction();
-  return true;
-}
-
-// The grab's rotation write. Same premultiply as the pointer drag (the hand's
-// displacement names an ANGLE, so it goes straight onto sphereOrientation
-// rather than through a speed), with three differences:
+// The grab's rotation write. The hand's displacement names an ANGLE, so it goes
+// straight onto sphereOrientation (premultiply) rather than through a speed:
 //
-//   * Momentum is kept. applySpherePointerRotation() zeroes both speeds, right
-//     for a mouse but wrong here: the grab adds to the rotation, the residual
+//   * Momentum is kept: the grab adds to the rotation, the residual
 //     spin being steered to zero by the catch in applyHandRotateDrag() over
 //     ~250 ms. Zeroing it would make every grab a hard kill.
 //   * The paused iris coupling and the texture-cycle budget are applied, so a
@@ -2035,8 +1982,6 @@ export {
   getActiveCamera,
   updateSphereSelectionTint,
   updateSphereTransitionAppearance,
-  getSelectedSphereLink,
-  getSphereNavigationTarget,
   getSphereNavigationRequest,
   markSphereInteraction,
   setSphereDriftDirectionFromRotation,
@@ -2045,7 +1990,6 @@ export {
   clampSphereViewOffsetToAxis,
   applySphereZoomDelta,
   applySphereRotationDelta,
-  applySpherePointerRotation,
   applySphereGrabRotation,
   applySphereRollRotation,
   activateSelectedSphereLink,

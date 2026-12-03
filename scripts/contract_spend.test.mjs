@@ -20,7 +20,10 @@ import { encodePng } from "./png.mjs";
 const HAS_GIT_DIR = fs.existsSync(path.join(import.meta.dirname, "..", "..", "..", ".git", "HEAD"));
 
 // Blank the spend vars so a developer's server/.env cannot arm a cap mid-test.
+// One fal image at a time unless a test says otherwise: most tests here pin
+// which call a scripted fal answers how, which needs a fixed call order.
 const CLEAN = {
+  GENAI_FAL_PARALLEL_IMAGES: "1",
   GENAI_DAILY_IMAGE_CAP: "",
   GENAI_DAILY_IMAGES_PER_IP: "",
   SEARCH_DAILY_QUERY_CAP: "",
@@ -751,8 +754,8 @@ function falServer(fal, dir, extra = {}) {
   });
 }
 
-// A cancel cannot abort a provider call already sent, so the in-flight image
-// still arrives and is charged; only the never-requested third is released.
+// A cancel aborts the provider call already sent, but fal may have run it, so
+// the in-flight image is charged; only the never-requested third is released.
 test("genai async: a job cancelled after 1 of 3 charges the delivered and in-flight images", async () => {
   const dir = tempDir();
   const fal = await startHeldSecondCallFal();
@@ -791,10 +794,8 @@ test("genai async: a job superseded by the same client's next prompt settles lik
     const nextJob = await next.json();
     assert.equal((await (await fetch(`${server.base}/api/genai/job/${jobId}`)).json()).status, "cancelled");
     await waitFor(async () => await jobItems(server, nextJob.jobId) === 1, "the new prompt's image");
-    assert.equal(await genAiImagesUsed(server), 4, "3 still reserved for the old job, 1 spent on the new");
-
-    fal.release();
-    await waitFor(async () => await genAiImagesUsed(server) !== 4, "the old job's settlement");
+    // The cancel aborted call 2, so the old job settles without waiting for it.
+    await waitFor(async () => await genAiImagesUsed(server) === 3, "the old job's settlement");
     assert.equal(await genAiImagesUsed(server), 3, "old job: delivered + in-flight; new job: 1");
     assert.equal(fal.calls(), 3);
   } finally {
@@ -960,6 +961,197 @@ test("genai async: cancelling a queued job frees its queue slot for another visi
   } finally {
     await server.stop();
     await fal.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- a fal batch, two images at a time ------------------------------------
+
+// Holds every generation call until the test answers it, by the seed it asked
+// for (a batch seeded S asks for S, S+1, ... in slot order).
+async function startHoldingFal() {
+  const http = await import("node:http");
+  const port = await findFreePort();
+  const held = [];
+  let calls = 0;
+  let open = 0;
+  let peak = 0;
+  const server = http.default.createServer((req, res) => {
+    calls += 1;
+    open += 1;
+    peak = Math.max(peak, open);
+    res.on("close", () => {
+      open -= 1;
+    });
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+    });
+    req.on("end", () => held.push({ seed: JSON.parse(raw || "{}").seed, res }));
+  });
+  await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const take = (seed) => {
+    const index = held.findIndex((entry) => entry.seed === seed);
+    assert.notEqual(index, -1, `no call held for seed ${seed}`);
+    return held.splice(index, 1)[0].res;
+  };
+  return {
+    base: `http://127.0.0.1:${port}`,
+    calls: () => calls,
+    open: () => open,
+    peak: () => peak,
+    held: () => held.map((entry) => entry.seed),
+    answer(seed) {
+      const png = encodePng(8, 8, Buffer.alloc(8 * 8 * 3, seed % 256));
+      const res = take(seed);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ images: [{ url: `data:image/png;base64,${png.toString("base64")}` }], seed }));
+    },
+    refuse(seed) {
+      const res = take(seed);
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "busy" }));
+    },
+    garble(seed) {
+      const res = take(seed);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("not actually json");
+    },
+    stop() {
+      for (const entry of held.splice(0)) {
+        entry.res.destroy();
+      }
+      return new Promise((resolve) => server.close(resolve));
+    }
+  };
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+async function jobSeeds(server, jobId) {
+  const job = await (await fetch(`${server.base}/api/genai/job/${jobId}`)).json();
+  return { status: job.status, seeds: job.items.map((item) => item.genai?.seed) };
+}
+
+test("fal: a batch runs two images at a time and still delivers them in slot order", async () => {
+  const dir = tempDir();
+  const fal = await startHoldingFal();
+  const server = await falServer(fal, dir, { GENAI_FAL_PARALLEL_IMAGES: "2" });
+  try {
+    const start = await genaiAs(server, "visitor", { prompt: "lanterns", count: 3, seed: 1000, async: true });
+    const { jobId } = await start.json();
+    await waitFor(() => fal.held().length === 2, "two calls in flight");
+    await settle();
+    assert.deepEqual(fal.held().sort(), [1000, 1001]);
+    assert.equal(fal.calls(), 2, "no third call while two are open");
+
+    // Slot 1 first: it waits for slot 0, since the client reads items by index.
+    fal.answer(1001);
+    await waitFor(() => fal.held().length === 2, "slot 2 takes the freed lane");
+    assert.deepEqual((await jobSeeds(server, jobId)).seeds, []);
+    fal.answer(1000);
+    await waitFor(async () => (await jobSeeds(server, jobId)).seeds.length === 2, "slots 0 and 1");
+    fal.answer(1002);
+    await waitFor(async () => (await jobSeeds(server, jobId)).status === "complete", "the batch");
+    assert.deepEqual((await jobSeeds(server, jobId)).seeds, [1000, 1001, 1002]);
+    assert.equal(fal.peak(), 2);
+    assert.equal(await genAiImagesUsed(server), 3);
+  } finally {
+    await server.stop();
+    await fal.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fal: a cancel aborts both images in flight and charges them, nothing more", async () => {
+  const dir = tempDir();
+  const fal = await startHoldingFal();
+  const server = await falServer(fal, dir, { GENAI_FAL_PARALLEL_IMAGES: "2" });
+  try {
+    const start = await genaiAs(server, "visitor", { prompt: "lanterns", count: 4, seed: 1000, async: true });
+    const { jobId } = await start.json();
+    await waitFor(() => fal.held().length === 2, "two calls in flight");
+    assert.equal(await genAiImagesUsed(server), 4, "the whole batch is reserved");
+
+    await fetch(`${server.base}/api/genai/job/${jobId}`, { method: "DELETE" });
+    await waitFor(() => fal.open() === 0, "both calls aborted");
+    // fal may have run an aborted call, so it is charged; the two never sent are not.
+    await waitFor(async () => await genAiImagesUsed(server) === 2, "the settlement");
+    await settle();
+    assert.equal(fal.calls(), 2);
+    assert.equal(await genAiImagesUsed(server), 2);
+  } finally {
+    await server.stop();
+    await fal.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fal: an image that finished behind a failed slot is charged though never shown", async () => {
+  const dir = tempDir();
+  const fal = await startHoldingFal();
+  const server = await falServer(fal, dir, { GENAI_FAL_PARALLEL_IMAGES: "2" });
+  try {
+    const start = await genaiAs(server, "visitor", { prompt: "lanterns", count: 3, seed: 1000, async: true });
+    const { jobId } = await start.json();
+    await waitFor(() => fal.held().length === 2, "two calls in flight");
+    // A refused call is not billed, and it stops new calls; slot 1 was already sent.
+    fal.refuse(1000);
+    await settle();
+    assert.equal(fal.calls(), 2, "no call after the failure");
+    fal.answer(1001);
+    await waitFor(async () => (await jobSeeds(server, jobId)).status === "failed", "the failed batch");
+    assert.deepEqual((await jobSeeds(server, jobId)).seeds, [], "slot 1 cannot be shown without slot 0");
+    assert.equal(await genAiImagesUsed(server), 1, "slot 1 was bought");
+  } finally {
+    await server.stop();
+    await fal.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fal: two calls in flight that both answer 200 unparsable are both charged", async () => {
+  // Each call has its own billed flag; one shared per job would let the first
+  // failure's flag stand for both, or the second clear the first.
+  const dir = tempDir();
+  const fal = await startHoldingFal();
+  const server = await falServer(fal, dir, { GENAI_FAL_PARALLEL_IMAGES: "2" });
+  try {
+    const start = await genaiAs(server, "visitor", { prompt: "lanterns", count: 2, seed: 1000, async: true });
+    const { jobId } = await start.json();
+    await waitFor(() => fal.held().length === 2, "two calls in flight");
+    fal.garble(1000);
+    fal.garble(1001);
+    await waitFor(async () => (await jobSeeds(server, jobId)).status === "failed", "the failed batch");
+    assert.equal(await genAiImagesUsed(server), 2);
+  } finally {
+    await server.stop();
+    await fal.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a local GPU still generates one image at a time", async () => {
+  const dir = tempDir();
+  const mock = await startMockSdapi({ MOCK_SDAPI_DELAY_MS: "150" });
+  const server = await startServer({
+    ...CLEAN,
+    GENAI_FAL_PARALLEL_IMAGES: "2",
+    GENAI_PROVIDER: "a1111",
+    GENAI_ENDPOINT: mock.base,
+    SPEND_STATE_PATH: path.join(dir, "spend-state.json")
+  });
+  try {
+    assert.equal((await genai(server, { prompt: "lanterns", count: 3 })).status, 200);
+    const { requests } = await (await fetch(`${mock.base}/requests`)).json();
+    const arrivals = requests.filter((entry) => entry.path.endsWith("/txt2img")).map((entry) => entry.at);
+    assert.equal(arrivals.length, 3);
+    for (let index = 1; index < arrivals.length; index += 1) {
+      assert.ok(arrivals[index] - arrivals[index - 1] >= 140, `call ${index} started before call ${index - 1} answered`);
+    }
+  } finally {
+    await server.stop();
+    await mock.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

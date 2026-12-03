@@ -15,7 +15,7 @@
 
 import * as THREE from "three";
 import { BookmarkKind, bookmarkTitle, currentFavourites, startFavoriteBookmarks } from "./bookmarks.js";
-import { canGoBack, goBack, loadAndExtractUrl, loadGenAiPrompt, loadImageSearch } from "./api.js";
+import { canGoBack, goBack, loadAndExtractUrl, loadBookmark, loadGenAiPrompt, loadImageSearch } from "./api.js";
 import { bookmarkGridLayout, bookmarkUrlLine } from "./vrpanel-grid.js";
 import { gazeYawFromForward, idleAnchorTargetYaw, stepIdleAnchorYaw } from "./idle-anchor.js";
 import { urlInput } from "./dom.js";
@@ -33,6 +33,7 @@ import {
   exitVrSession
 } from "./ui.js";
 import {
+  guardVoiceCallbacks,
   isVoiceSupported,
   startVoiceDictation,
   isServerSttEnabled,
@@ -40,7 +41,7 @@ import {
   mediaRecordingSupported
 } from "./voice.js";
 import { drawKeyboard, applyKeyAction } from "./vrkeyboard.js";
-import { isSubmissionsEnabled, sendSubmission, submissionDefaults } from "./submissions.js";
+import { bookmarkModeLabel, isSubmissionsEnabled, sendSubmission, submissionDefaults } from "./submissions.js";
 import {
   selectRaySlotSources,
   fillSlotRayTargets,
@@ -57,7 +58,8 @@ import { resolveXrInputAffordances } from "./xr-input-mode.js";
 import { resolveFreeHand } from "./wrist-poke.js";
 import { drawControllerMapCanvas } from "./controllermap.js";
 import { registerCaptureHideables } from "./capture-hide.js";
-import { drawIcon, iconHalfWidth } from "./ui-icons.js";
+import { drawIcon, drawRoundedRect, iconHalfWidth } from "./ui-icons.js";
+import { createFlatUiTexture } from "./flat-texture.js";
 import { isPassthroughOn, passthroughAvailable, togglePassthrough } from "./passthrough.js";
 
 // Tunables (size, distance, colors, grid layout)
@@ -390,14 +392,6 @@ const bookmarkModeColor = {
   [BookmarkKind.GENAI_PROMPT]: COLOR_MODE_GENAI
 };
 
-const bookmarkModeLabelKey = {
-  [BookmarkKind.WEB_PAGE]: "vr.mode.web",
-  [BookmarkKind.IMAGE_SEARCH]: "vr.chip.search",
-  [BookmarkKind.GENAI_PROMPT]: "vr.mode.genai"
-};
-function bookmarkModeLabel(kind) {
-  return t(bookmarkModeLabelKey[kind] || "vr.mode.web");
-}
 
 let genAiEnabled = false;
 
@@ -417,6 +411,8 @@ let modeChosenExplicitly = false;
 // while listening / after an error, cleared once a load kicks off.
 let voiceSession = null;
 let voiceStatusText = null;
+// Bumped by hidePanel; a session started under an older value is discarded.
+let voiceTurn = 0;
 
 // Server STT capability, probed lazily from /api/health. undefined = not
 // yet known; the mic cell renders optimistically enabled if EITHER Web Speech
@@ -524,19 +520,7 @@ function shouldShowStartFavorites() {
 
 async function activateBookmark(bookmark) {
   hidePanel();
-  urlInput.value = bookmark.value;
-  setAddressFeedback(null);
-  window.dispatchEvent(new CustomEvent("surface-browser:bookmark-activated", {
-    detail: { kind: bookmark.kind }
-  }));
-  if (bookmark.kind === BookmarkKind.IMAGE_SEARCH) {
-    await loadImageSearch({ query: bookmark.value });
-  } else if (bookmark.kind === BookmarkKind.GENAI_PROMPT) {
-    await loadGenAiPrompt({ query: bookmark.value });
-  } else {
-    await loadAndExtractUrl({ query: bookmark.value });
-  }
-  focusSceneCanvas();
+  await loadBookmark(bookmark);
 }
 
 // Route a free-text transcript through the active mode's load function, matching
@@ -820,7 +804,8 @@ function startWebSpeechVoice() {
   voiceStatusText = t("vr.voice.listening");
   drawPanel();
 
-  voiceSession = startVoiceDictation({
+  const turn = voiceTurn;
+  voiceSession = startVoiceDictation(guardVoiceCallbacks({
     onInterim(text) {
       voiceStatusText = t("vr.voice.heard", { text });
       drawPanel();
@@ -845,14 +830,15 @@ function startWebSpeechVoice() {
         drawPanel();
       }
     }
-  });
+  }, () => turn === voiceTurn));
 }
 
 function startServerSttVoice() {
   voiceStatusText = t("vr.voice.recording");
   drawPanel();
 
-  voiceSession = startServerStt({
+  const turn = voiceTurn;
+  voiceSession = startServerStt(guardVoiceCallbacks({
     onRecording() {
       voiceStatusText = t("vr.voice.recording");
       drawPanel();
@@ -881,7 +867,7 @@ function startServerSttVoice() {
         drawPanel();
       }
     }
-  });
+  }, () => turn === voiceTurn));
 }
 
 // Transcript confirmation: after STT returns, show the understood text with an OK
@@ -1012,19 +998,8 @@ function createPanelSurface(canvasWidth, canvasHeight, widthM, heightM) {
   canvas.height = canvasHeight;
   const ctx = canvas.getContext("2d");
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  // Applies to every flat UI canvas in the app (exit overlay, VR status footer in
-  // ui.js, wrist quads in wristui.js): no mip chain and no anisotropy. The panel is
-  // ~640 texels/m read near head-on at about texel parity, where mips and anisotropic
-  // taps buy nothing, and regenerating the chain adds +33% to every upload.
-  //
-  // minFilter MUST move with generateMipmaps: the default LinearMipmapLinearFilter on a
-  // texture with no mip chain renders black.
-  texture.generateMipmaps = false;
-  texture.minFilter = THREE.LinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  texture.anisotropy = 1;
+  // ~640 texels/m read near head-on; see createFlatUiTexture().
+  const texture = createFlatUiTexture(canvas);
 
   const geometry = new THREE.PlaneGeometry(widthM, heightM);
   const material = new THREE.MeshBasicMaterial({
@@ -1091,17 +1066,6 @@ function applyPanelCrop() {
   panelMesh.scale.y = fraction;
   panelTexture.repeat.set(1, fraction);
   panelTexture.offset.set(0, 1 - fraction);
-}
-
-function drawRoundedRect(ctx, x, y, w, h, radius) {
-  const r = Math.min(radius, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
 }
 
 // Draw the three mode toggles and push their hit-rects. GenAI is greyed and
@@ -1625,12 +1589,12 @@ function drawStartFavoritesRegion(
     ctx.fillStyle = enabled ? COLOR_TEXT : COLOR_TEXT_DISABLED;
     ctx.font = "700 32px 'Segoe UI', sans-serif";
     const title = enabled ? bookmarkTitle(bookmark) : t("vr.configureInSettings");
-    wrapLeftText(ctx, title, x + 18, y + 62, cellW - 36, 40, y + cellH - 80);
+    drawWrappedText(ctx, title, x + 18, y + 62, cellW - 36, 40, y + cellH - 80);
 
     ctx.fillStyle = COLOR_MUTED;
     ctx.font = "400 22px 'Segoe UI', sans-serif";
     const value = enabled ? bookmark.value : t("vr.useFlatSettings");
-    // URLs commonly have no natural word boundaries, so wrapLeftText() would
+    // URLs commonly have no natural word boundaries, so drawWrappedText() would
     // still paint one oversized line across the rounded card. A middle
     // ellipsis keeps both the origin and useful final path/filename visible.
     ctx.fillText(middleEllipsizeCanvasText(ctx, value, cellW - 36), x + 18, y + cellH - 76);
@@ -2002,7 +1966,7 @@ function drawConfirmRegion(ctx) {
   ctx.textBaseline = "middle";
   const textTop = top + 58;
   const textBottomLimit = CANVAS_HEIGHT / 2 + 20;
-  wrapCenteredText(ctx, pendingTranscript || "", CANVAS_WIDTH / 2, textTop, CANVAS_WIDTH - PAD * 4, 54, textBottomLimit);
+  drawWrappedText(ctx, pendingTranscript || "", CANVAS_WIDTH / 2, textTop, CANVAS_WIDTH - PAD * 4, 54, textBottomLimit);
 
   // OK button (circular) with radial auto-confirm arc.
   const okCx = CANVAS_WIDTH / 2;
@@ -2420,51 +2384,11 @@ function drawWrappedHelpText(ctx, text, x, top, maxWidth, lineHeight, bottom) {
   }
 }
 
-// Word-wrap centered text, clipping to a max number of lines by the y limit.
-function wrapCenteredText(ctx, text, cx, top, maxWidth, lineHeight, bottomLimit) {
-  const words = String(text).split(/\s+/).filter(Boolean);
-  const lines = [];
-  let line = "";
-  for (const word of words) {
-    const candidate = line ? `${line} ${word}` : word;
-    if (ctx.measureText(candidate).width > maxWidth && line) {
-      lines.push(line);
-      line = word;
-    } else {
-      line = candidate;
-    }
-  }
-  if (line) {
-    lines.push(line);
-  }
+// Word-wrap text at (x, top), clipping by the y limit. Alignment comes from the
+// caller's ctx.textAlign, so one function serves left and centred text.
+function drawWrappedText(ctx, text, x, top, maxWidth, lineHeight, bottomLimit) {
   let y = top;
-  for (const l of lines) {
-    if (y > bottomLimit) {
-      break;
-    }
-    ctx.fillText(l, cx, y);
-    y += lineHeight;
-  }
-}
-
-function wrapLeftText(ctx, text, x, top, maxWidth, lineHeight, bottomLimit) {
-  const words = String(text).split(/\s+/).filter(Boolean);
-  const lines = [];
-  let line = "";
-  for (const word of words) {
-    const candidate = line ? `${line} ${word}` : word;
-    if (ctx.measureText(candidate).width > maxWidth && line) {
-      lines.push(line);
-      line = word;
-    } else {
-      line = candidate;
-    }
-  }
-  if (line) {
-    lines.push(line);
-  }
-  let y = top;
-  for (const l of lines) {
+  for (const l of wrapTextLines(ctx, text, maxWidth)) {
     if (y > bottomLimit) {
       break;
     }
@@ -2559,14 +2483,9 @@ function ensureExitOverlay() {
   exitCanvas.width = EXIT_CANVAS_SIZE;
   exitCanvas.height = EXIT_CANVAS_SIZE;
   exitCtx = exitCanvas.getContext("2d");
-  exitTexture = new THREE.CanvasTexture(exitCanvas);
-  exitTexture.colorSpace = THREE.SRGBColorSpace;
-  // Flat head-on UI quad, ~700 texels/m against ~590 screen px/m; see
-  // createPanelSurface(). It redraws through the exit hold, so skipping mip
-  // regeneration matters.
-  exitTexture.generateMipmaps = false;
-  exitTexture.minFilter = THREE.LinearFilter;
-  exitTexture.magFilter = THREE.LinearFilter;
+  // ~700 texels/m against ~590 screen px/m. It redraws through the exit hold, so
+  // skipping mip regeneration matters.
+  exitTexture = createFlatUiTexture(exitCanvas);
 
   const geometry = new THREE.PlaneGeometry(EXIT_OVERLAY_WIDTH_M, EXIT_OVERLAY_HEIGHT_M);
   const material = new THREE.MeshBasicMaterial({
@@ -3546,7 +3465,10 @@ function hidePanel() {
   cursorUV = null;
   hoverIndex = -1;
   resetExitHold();
-  // Cancel any in-flight dictation so the mic isn't left listening off-screen.
+  // Cancel any in-flight dictation so the mic isn't left listening off-screen,
+  // and discard its transcript: stop() still transcribes, and a bookmark or the
+  // end of the VR session must not be followed by a load nobody confirmed.
+  voiceTurn += 1;
   stopVoiceSession();
   voiceStatusText = null;
   // Discard any pending transcript-confirmation so its auto-confirm timer/RAF

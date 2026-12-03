@@ -28,6 +28,7 @@
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { parseIpv6Groups } from "./ip-blocklist.js";
 
 const SCOPES = Object.freeze(["genai", "search"]);
 
@@ -35,26 +36,11 @@ export function utcDayKey(ms) {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-// Expand any IPv6 spelling to exactly 8 minimal hextets. The caller must have
-// validated with net.isIPv6 first — this trusts the shape.
+// 8 minimal hextets for any IPv6 spelling, via the blocklist's strict parser;
+// null if it does not parse.
 function ipv6Hextets(address) {
-  let text = address;
-  // An embedded IPv4 tail (::ffff:1.2.3.4) is two hextets, not one group.
-  const lastColon = text.lastIndexOf(":");
-  if (text.indexOf(".", lastColon) >= 0) {
-    const quad = text.slice(lastColon + 1).split(".").map(Number);
-    const hi = ((quad[0] << 8) | quad[1]).toString(16);
-    const lo = ((quad[2] << 8) | quad[3]).toString(16);
-    text = `${text.slice(0, lastColon + 1)}${hi}:${lo}`;
-  }
-  const halves = text.split("::");
-  const left = halves[0] ? halves[0].split(":") : [];
-  const right = halves.length > 1 && halves[1] ? halves[1].split(":") : [];
-  const groups =
-    halves.length > 1
-      ? [...left, ...new Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right]
-      : left;
-  return groups.length === 8 ? groups.map((h) => parseInt(h, 16).toString(16)) : null;
+  const groups = parseIpv6Groups(address);
+  return groups ? groups.map((n) => n.toString(16)) : null;
 }
 
 // The bucket a spend reservation is charged to.
@@ -260,6 +246,10 @@ export function createSpendGuard({
   }
 
   function snapshot() {
+    if (active) {
+      // Else /api/health shows yesterday's totals until the first reservation.
+      ensureDay();
+    }
     return {
       active,
       day: state.day,
@@ -282,11 +272,15 @@ export function createSpendGuard({
   // Per-client usage for one scope, largest first. Keys are addresses (or a
   // /64), so this stays on the localhost-only admin.
   function clients(scope) {
-    const bucket = state.scopes[scope];
-    if (!active || !bucket) {
+    if (!active) {
       return [];
     }
+    // Roll the day first: it replaces the buckets.
     ensureDay();
+    const bucket = state.scopes[scope];
+    if (!bucket) {
+      return [];
+    }
     return [...bucket.ips].map(([key, used]) => ({ key, used })).sort((a, b) => b.used - a.used);
   }
 

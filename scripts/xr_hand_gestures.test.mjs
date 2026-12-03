@@ -3763,21 +3763,16 @@ test("EVERY rotation writer feeds the differential — the drift is no longer it
   const sphere = fs.readFileSync(path.join(HERE, "..", "src", "sphere.js"), "utf8");
   assert.match(sphere, /function applyManualLayerDifferential\(deltaPitch, deltaYaw\) \{/);
   // The grab (the hand drag), the momentum path (thumbsticks, arrow keys, the
-  // microgesture nudge, and every coasting frame of a throw) and the desktop
-  // pointer. Three call sites plus the definition.
+  // microgesture nudge, and every coasting frame of a throw). Two call sites
+  // plus the definition.
   assert.equal(
     sphere.match(/applyManualLayerDifferential\(deltaPitch, deltaYaw\);/g).length,
-    3,
-    "grab + momentum coast + desktop pointer"
+    2,
+    "grab + momentum coast"
   );
   const grab = sphere.slice(sphere.indexOf("function applySphereGrabRotation("));
   assert.match(
     grab.slice(0, grab.indexOf("\n}\n")),
-    /applyManualLayerDifferential\(deltaPitch, deltaYaw\);/
-  );
-  const pointer = sphere.slice(sphere.indexOf("function applySpherePointerRotation("));
-  assert.match(
-    pointer.slice(0, pointer.indexOf("\n}\n")),
     /applyManualLayerDifferential\(deltaPitch, deltaYaw\);/
   );
   // The render loop reads the shared pure multiplier rather than its old inline

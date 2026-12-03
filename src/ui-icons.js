@@ -376,13 +376,8 @@ function drawIcon(ctx, name, cx, cy, size, color) {
   return true;
 }
 
-function hasIcon(name) {
-  return Object.prototype.hasOwnProperty.call(ICON_DRAWERS, name);
-}
-
 export {
   drawIcon,
-  hasIcon,
   iconHalfWidth,
   ICON_HALF_WIDTH,
   iconMeaning,

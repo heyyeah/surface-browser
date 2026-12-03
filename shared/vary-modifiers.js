@@ -55,7 +55,7 @@ export function splitVaryModifierEntries(raw) {
 export function parseVaryModifierTexts(raw) {
   const texts = {};
   for (const line of String(raw || "").split(/[\n;]/)) {
-    const match = /^\s*(\S+?)\s*[:=]?\s+(.*\S)\s*$/u.exec(line) || /^\s*(\S+?)[:=](.*\S)\s*$/u.exec(line);
+    const match = /^\s*([^\s:=]+?)\s*[:=]?\s+(.*\S)\s*$/u.exec(line) || /^\s*(\S+?)[:=](.*\S)\s*$/u.exec(line);
     if (!match) {
       continue;
     }

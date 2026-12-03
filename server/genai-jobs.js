@@ -43,6 +43,10 @@ import {
 } from "./genai-pool-runtime.js";
 
 const GENAI_QUEUE_MAX_PENDING = parseNonNegativeInteger(process.env.GENAI_QUEUE_MAX_PENDING, 2);
+// Images of one batch in flight at once on fal, which bills per image and runs
+// requests in parallel. Every other provider (a local GPU) gets one at a time.
+// The env can lower it, not raise it.
+const GENAI_FAL_PARALLEL_IMAGES = Math.min(2, parsePositiveInteger(process.env.GENAI_FAL_PARALLEL_IMAGES, 2));
 // Text length ceilings (the search one is in search.js). Both truncate rather
 // than reject: a clipped prompt still produces images, where a 400 mid-session
 // does not.
@@ -87,6 +91,52 @@ export function handleCancelGenAiJob(req, res) {
   res.json(buildGenAiProgressJobResponse(job));
 }
 
+// Cancels by the client-minted request id, for a client that never read the
+// job id: it superseded the POST, or the tab closed, before the 202 arrived.
+// With no job yet, the id is remembered so the POST refuses to start one.
+export function handleCancelGenAiRequest(req, res) {
+  const requestId = normalizeGenAiRequestId(req.params.requestId);
+  if (!requestId) {
+    res.status(400).json({ error: "Invalid GenAI request id" });
+    return;
+  }
+  let cancelled = 0;
+  for (const job of genAiProgressJobs.values()) {
+    if (job.requestId === requestId) {
+      cancelGenAiProgressJob(job);
+      cancelled += 1;
+    }
+  }
+  if (!cancelled) {
+    rememberCancelledGenAiRequest(requestId);
+  }
+  res.json({ ok: true, cancelled });
+}
+
+const GENAI_CANCELLED_REQUEST_TTL_MS = 120_000;
+const GENAI_CANCELLED_REQUESTS_MAX = 1000;
+const cancelledGenAiRequests = new Map();
+
+function rememberCancelledGenAiRequest(requestId, now = Date.now()) {
+  for (const [id, expiresAt] of cancelledGenAiRequests) {
+    if (expiresAt > now && cancelledGenAiRequests.size < GENAI_CANCELLED_REQUESTS_MAX) {
+      break;
+    }
+    cancelledGenAiRequests.delete(id);
+  }
+  cancelledGenAiRequests.set(requestId, now + GENAI_CANCELLED_REQUEST_TTL_MS);
+}
+
+function wasGenAiRequestCancelled(requestId, now = Date.now()) {
+  const expiresAt = cancelledGenAiRequests.get(requestId);
+  return expiresAt !== undefined && expiresAt > now;
+}
+
+function normalizeGenAiRequestId(raw) {
+  const id = typeof raw === "string" ? raw.trim() : "";
+  return /^[A-Za-z0-9_-]{8,64}$/.test(id) ? id : "";
+}
+
 export async function handleGenAi(req, res) {
   const routeStartedAt = Date.now();
   if (killSwitch.isEngaged()) {
@@ -95,8 +145,22 @@ export async function handleGenAi(req, res) {
   }
   const wantsAsync = req.body?.async === true || req.query.async === "1";
   const clientKey = getGenAiClientKey(req);
+  const requestId = normalizeGenAiRequestId(req.body?.requestId);
+  // A client gone before its 202 (superseded, tab closed) can never poll or
+  // cancel what this request starts.
+  let requestClosed = false;
+  let acceptedJob = null;
   if (wantsAsync) {
     cancelActiveGenAiProgressJobs(clientKey);
+    res.once("close", () => {
+      if (res.writableFinished) {
+        return;
+      }
+      requestClosed = true;
+      if (acceptedJob) {
+        cancelGenAiProgressJob(acceptedJob);
+      }
+    });
   }
   const requestedPrompt = normalizeGenAiPrompt(req.body?.prompt);
   const requestedCacheKey = normalizeGenAiCacheKey(req.body?.cacheKey);
@@ -218,6 +282,19 @@ export async function handleGenAi(req, res) {
 
   const promptCacheKey = buildGenAiPromptCacheKey({ prompt, negativePrompt, count, sourceRecord, seed, poolBatch });
   const promptReplay = await restoreGenAiPromptBatch(promptCacheKey, prompt);
+  // The handler's only await: a cancel or a newer request can land during it.
+  // Everything from here to the job's start is synchronous.
+  if (requestClosed || (requestId && wasGenAiRequestCancelled(requestId))) {
+    logApiQuery("genai.superseded", {
+      ...requestLogDetails,
+      async: wantsAsync,
+      durationMs: Date.now() - routeStartedAt
+    });
+    if (!requestClosed) {
+      res.status(409).json({ error: "GenAI request cancelled" });
+    }
+    return;
+  }
   if (promptReplay) {
     const cacheKey = storeGenAiResultCache(createGenAiResultCacheKey(), { prompt, selected: promptReplay });
     logApiQuery("genai.cached", {
@@ -263,12 +340,14 @@ export async function handleGenAi(req, res) {
 
   const job = createGenAiProgressJob({
     clientKey,
+    requestId,
     prompt,
     count,
     provider,
     initialItems: sourceRecord ? buildGenAiLineageItems(sourceRecord) : [],
     sync: !wantsAsync
   });
+  acceptedJob = job;
   const jobParams = {
     prompt,
     negativePrompt,
@@ -339,8 +418,8 @@ function enqueueGenAiJob(clientKey, run, progressJob = null) {
 
   // A job queued behind an active one runs later, off that other job's
   // continuation (see startNextGenAiJob), so plain AsyncLocalStorage propagation
-  // would hand readJsonResponse() the wrong request's providerBilling. Bind so
-  // `run` re-enters the context live when the job was enqueued.
+  // would hand it the wrong request's context. Bind so `run` re-enters the
+  // context live when the job was enqueued.
   const boundRun = AsyncResource.bind(run);
 
   return new Promise((resolve, reject) => {
@@ -453,6 +532,7 @@ function startNextGenAiJob() {
 
 function createGenAiProgressJob({
   clientKey = "unknown",
+  requestId = "",
   prompt,
   count,
   provider,
@@ -465,6 +545,7 @@ function createGenAiProgressJob({
   const job = {
     id: `gj_${randomUUID().replace(/-/g, "").slice(0, 24)}`,
     clientKey,
+    requestId,
     prompt,
     count,
     expected: expected ?? (initialItems.length + count),
@@ -476,6 +557,8 @@ function createGenAiProgressJob({
     cached: false,
     error: null,
     cancelled: false,
+    // Aborts the provider calls in flight when the job is cancelled.
+    abortController: new AbortController(),
     createdAt: now,
     updatedAt: now,
     expiresAt: now + getGenAiResultCacheTtlMs(),
@@ -584,6 +667,7 @@ function cancelGenAiProgressJob(job) {
   job.cancelled = true;
   job.status = "cancelled";
   job.error = "GenAI job cancelled";
+  job.abortController.abort();
   if (job.queueEntry) {
     abortQueuedEntry(job.queueEntry);
   }
@@ -626,21 +710,19 @@ function startGenAiProgressJob(job, params) {
   // What this job has generated, which is not what it has delivered: a pooled slot
   // arrives as an item but was never bought, so counting job.items would charge
   // for the pack.
-  const progress = { slots: 0, generated: 0, billedEmpty: 0 };
+  // billedLost: images the provider billed that never reached job.items (see
+  // generateImagesProgressive's onBilledLoss).
+  const progress = { slots: 0, generated: 0, billedEmpty: 0, billedLost: 0 };
   // Lineage items are seeded before generation starts, so an empty batch is this
   // baseline, not zero.
   const initialItemCount = job.items.length;
-  // Same billed-failure trap as the search route (see
-  // providerBillingContext), except this job generates one image per provider
-  // round-trip (count:1), so at most one image can be billed-but-undelivered: the
-  // call in flight. onItems resets `billed` once an image is appended to
-  // job.items, since from then the billed work is the delivered count; only a
-  // failure on the next call should suppress a refund.
-  const providerBilling = { billed: false };
-  const releaseUndelivered = (extraBilled = 0) => {
+  // Give back only the images that never arrived and were never billed. A cancel
+  // at image 3 of 4 still spent 3, so crediting the full batch would make the cap
+  // avoidable.
+  const releaseUndelivered = () => {
     spendGuard.release(
       params.spendReservation,
-      Math.max(0, params.billableCount - progress.generated - progress.billedEmpty - extraBilled)
+      Math.max(0, params.billableCount - progress.generated - progress.billedEmpty - progress.billedLost)
     );
   };
   // A job that will wait in the queue shows its pooled images now rather than an
@@ -653,7 +735,7 @@ function startGenAiProgressJob(job, params) {
       }
     }
   }
-  return providerBillingContext.run(providerBilling, () => enqueueGenAiBatch(job.clientKey, params.poolBatch, async () => {
+  return enqueueGenAiBatch(job.clientKey, params.poolBatch, async () => {
     if (jobMustStop(job)) {
       throw new GenAiAbortError("GenAI job cancelled");
     }
@@ -674,7 +756,8 @@ function startGenAiProgressJob(job, params) {
       ...params,
       poolSlots: params.poolBatch?.slots || null,
       shouldCancel: () => jobMustStop(job),
-      onItems: (items, index) => {
+      signal: job.abortController.signal,
+      onItems: (items, index, billed) => {
         appendGenAiProgressItems(job, items);
         progress.slots = index + 1;
         if (!params.poolBatch?.slots[index]?.pooled) {
@@ -682,11 +765,13 @@ function startGenAiProgressJob(job, params) {
           // A 2xx that yields no image (safety-filtered, unstorable) was still
           // billed. Kept apart from `generated`, which the pool fallback reads as
           // images actually delivered.
-          if (items.length === 0 && providerBilling.billed) {
+          if (items.length === 0 && billed) {
             progress.billedEmpty += 1;
           }
         }
-        providerBilling.billed = false;
+      },
+      onBilledLoss: () => {
+        progress.billedLost += 1;
       }
     });
     if (job.cancelled) {
@@ -723,7 +808,7 @@ function startGenAiProgressJob(job, params) {
       totalDurationMs: Date.now() - job.createdAt
     });
     return selected;
-  }, job)).then(() => null, (err) => {
+  }, job).then(() => null, (err) => {
     if (job.cancelled || err instanceof GenAiAbortError) {
       job.cancelled = true;
       job.status = "cancelled";
@@ -756,17 +841,7 @@ function startGenAiProgressJob(job, params) {
       });
       job.cached = false;
     }
-    // Give back only the images that never arrived and were never billed. A cancel
-    // at image 3 of 4 still spent 3, so crediting the full batch would make the cap
-    // avoidable. If the in-flight call already got a 2xx (providerBilling.billed),
-    // that image is billed too even though it never reached job.items.
-    //
-    // An abort counts as billed, as on the search route: the outcome is unknown, and
-    // the body read has its own deadline, so an AbortError can fire after the
-    // provider returned 2xx. A user cancel raises GenAiAbortError instead, not
-    // AbortError, and must not be charged.
-    const abortedMidFlight = err?.name === "AbortError";
-    releaseUndelivered(providerBilling.billed || abortedMidFlight ? 1 : 0);
+    releaseUndelivered();
     const message = err instanceof Error ? err.message : String(err);
     // A pool-filled job completed; `error` would surface an outage the visitor
     // was deliberately shielded from. The query log still carries it.
@@ -1143,7 +1218,9 @@ async function generateImagesProgressive({
   sourceRecord = null,
   seed = null,
   shouldCancel = null,
+  signal = null,
   onItems = null,
+  onBilledLoss = null,
   batchSeed = null,
   poolSlots = null
 }) {
@@ -1166,13 +1243,9 @@ async function generateImagesProgressive({
   const baseSeed = batchSeed ?? seed ?? createGenAiSeed();
   const strengths = sourceRecord ? getVariationStrengthRamp(count) : [];
 
-  for (let index = 0; index < count; index += 1) {
-    if (typeof shouldCancel === "function" && shouldCancel()) {
-      throw new GenAiAbortError("GenAI job cancelled");
-    }
+  const generateSlot = async (index) => {
     if (poolSlots?.[index]?.preDelivered) {
-      onItems?.([], index);
-      continue;
+      return [];
     }
     let nextItems;
     const nextSeed = sourceRecord && getGenAiVarySeedMode() === "fixed"
@@ -1210,12 +1283,14 @@ async function generateImagesProgressive({
           seed: nextSeed,
           strengths: [strengths[index]],
           modifierSeed: baseSeed,
-          modifierIndexBase: index
+          modifierIndexBase: index,
+          signal
         })
         : await generateImagesViaFal({
           prompt,
           count: 1,
-          seed: nextSeed
+          seed: nextSeed,
+          signal
         });
     } else if (provider === "custom" || provider === "relay") {
       nextItems = await generateImagesViaCustomEndpoint({
@@ -1232,13 +1307,63 @@ async function generateImagesProgressive({
     if (!pooledSlot && poolSlots?.[index]?.grow) {
       growGenAiPool(poolSlots[index], nextItems);
     }
+    return nextItems;
+  };
 
-    selected.items.push(...nextItems);
-    if (typeof onItems === "function") {
-      onItems(nextItems, index);
+  // Slots finish in any order but are handed to onItems strictly in slot order:
+  // the client reads job.items by index, and the pool fallback fills from the
+  // first slot not delivered.
+  const finished = new Array(count);
+  let nextSlot = 0;
+  let delivered = 0;
+  let failure = null;
+  const deliverInOrder = () => {
+    while (delivered < count && finished[delivered]) {
+      const { items, billed } = finished[delivered];
+      selected.items.push(...items);
+      onItems?.(items, delivered, billed);
+      delivered += 1;
     }
+  };
+  const worker = async () => {
+    while (!failure && nextSlot < count) {
+      if (typeof shouldCancel === "function" && shouldCancel()) {
+        failure = new GenAiAbortError("GenAI job cancelled");
+        return;
+      }
+      const index = nextSlot;
+      nextSlot += 1;
+      // One billing flag per provider call: readJsonResponse sets it on a 2xx.
+      const billing = { billed: false };
+      try {
+        const items = await providerBillingContext.run(billing, () => generateSlot(index));
+        finished[index] = { items, billed: billing.billed };
+        deliverInOrder();
+      } catch (err) {
+        failure ??= err;
+        // Billed once the provider answered 2xx. An abort counts as billed too, as
+        // on the search route: the outcome is unknown, and the body read has its
+        // own deadline, so an AbortError can fire after the provider returned 2xx.
+        if (billing.billed || err?.name === "AbortError") {
+          onBilledLoss?.();
+        }
+      }
+    }
+  };
+  const lanes = provider === "fal" ? GENAI_FAL_PARALLEL_IMAGES : 1;
+  // Workers never reject, so this waits for every call in flight to settle
+  // before the caller settles spend.
+  await Promise.all(Array.from({ length: Math.min(lanes, count) }, worker));
+  if (failure) {
+    // Generated but stuck behind a slot that failed: billed, never delivered.
+    for (let index = delivered; index < count; index += 1) {
+      const slot = finished[index];
+      if (slot && !poolSlots?.[index]?.pooled && (slot.billed || slot.items.length > 0)) {
+        onBilledLoss?.();
+      }
+    }
+    throw failure;
   }
-
   return selected;
 }
 

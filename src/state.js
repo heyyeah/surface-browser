@@ -86,7 +86,8 @@ export const state = {
   // { status: "importing" | "ready" | "failed", label }. The sphere exit starts on
   // the trigger itself so the source import overlaps the flight. Non-null for the
   // whole launch, which also makes a repeat trigger a no-op (one launch, one
-  // provider batch). Reset in prepareForTunnelRun, the single cycle reset point.
+  // provider batch). Reset in prepareForTunnelRun (the cycle reset) and with the
+  // footer labels when a request begins (resetGenAiRequestLabels).
   genAiLaunch: null,
   // { query, text }: title or alt of the sphere image whose link is loading.
   followedLabel: null,

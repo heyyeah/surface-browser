@@ -3,6 +3,7 @@
 // region, text and hover index, and applies the returned action objects.
 
 import { t } from "./i18n.js";
+import { drawRoundedRect } from "./ui-icons.js";
 
 // Layout tunables (canvas pixels / CSS color strings)
 
@@ -58,17 +59,6 @@ function bottomRow(voice, recording) {
 const KB_SLOTS_PER_ROW = 10;
 
 // Drawing
-
-function drawRoundedRect(ctx, x, y, w, h, radius) {
-  const r = Math.min(radius, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
 
 // Draw the keyboard into `region` = { x, y, w, h } on the given ctx. `text` is
 // the composed string, `hoverIndex` is the global panel hover index and

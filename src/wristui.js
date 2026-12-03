@@ -90,6 +90,8 @@ import {
 import { logXrEvent } from "./xr-diag.js";
 import { registerCaptureHideables } from "./capture-hide.js";
 import { drawIcon, drawRoundedRect } from "./ui-icons.js";
+import { readJointPosition } from "./helpers.js";
+import { createFlatUiTexture } from "./flat-texture.js";
 import { t, getLanguage } from "./i18n.js";
 import { isHandLikeSource } from "./xr-microgestures.js";
 import {
@@ -588,19 +590,14 @@ function ensurePanelQuad(panel) {
   panel.canvas.height = CANVAS_HEIGHT;
   panel.ctx = panel.canvas.getContext("2d");
 
-  panel.texture = new THREE.CanvasTexture(panel.canvas);
-  panel.texture.colorSpace = THREE.SRGBColorSpace;
-  // Mipmaps are off (see createPanelSurface() in vrpanel.js). WRIST_CANVAS_PX_PER_M =
+  // Mipmaps are off (see createFlatUiTexture()). WRIST_CANVAS_PX_PER_M =
   // 4400 against ~2000-2600 screen px/m at the 35-46 cm read distance is a ~1.7-2.2x
   // minification, so with the mip chain the wrist text was sampled mostly at half
   // resolution. Dropping the chain makes it sharper at the cost of some edge crawl on
   // thin strokes as the wrist moves. If shimmer is the problem, restore
   // `anisotropy = getMaxAnisotropy()` here; better still, lower WRIST_CANVAS_PX_PER_M
   // toward the screen density.
-  panel.texture.generateMipmaps = false;
-  panel.texture.minFilter = THREE.LinearFilter;
-  panel.texture.magFilter = THREE.LinearFilter;
-  panel.texture.anisotropy = 1;
+  panel.texture = createFlatUiTexture(panel.canvas);
 
   const material = new THREE.MeshBasicMaterial({
     map: panel.texture,
@@ -986,19 +983,6 @@ function drawPanelIfChanged(panel, items, ctxState) {
 }
 
 // Pose
-
-function readJointPosition(hand, frame, referenceSpace, jointName, out) {
-  const joint = hand?.get(jointName);
-  if (!joint) {
-    return false;
-  }
-  const pose = frame.getJointPose(joint, referenceSpace);
-  if (!pose) {
-    return false;
-  }
-  out.set(pose.transform.position.x, pose.transform.position.y, pose.transform.position.z);
-  return true;
-}
 
 // Pose of a hand that has no joints. `gripSpace` is the WebXR grip centroid
 // (roughly the palm); `targetRaySpace` is the last resort: it is what draws the

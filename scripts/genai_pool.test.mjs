@@ -414,6 +414,9 @@ test("ALIGNMENT: the pool key and the generated image read the same seed and sal
   assert.match(generatorSource, /const baseSeed = batchSeed \?\? seed \?\? createGenAiSeed\(\)/);
   assert.match(generatorSource, /modifierSeed: baseSeed,\s*modifierIndexBase: index/);
   // And the batch stays `count` long whatever the pool covers, so the strength
-  // ramp and the salt still correspond to the slot each image occupies.
-  assert.match(generatorSource, /for \(let index = 0; index < count; index \+= 1\) \{/);
+  // ramp and the salt still correspond to the slot each image occupies, in
+  // whatever order the slots finish.
+  assert.match(generatorSource, /const generateSlot = async \(index\) => \{/);
+  assert.match(generatorSource, /const finished = new Array\(count\);/);
+  assert.match(generatorSource, /while \(!failure && nextSlot < count\) \{/);
 });

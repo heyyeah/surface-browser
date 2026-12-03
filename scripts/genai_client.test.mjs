@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runGenAiJob } from "../src/genai-client.js";
+import fs from "node:fs";
+import { cancelGenAiRequest, runGenAiJob } from "../src/genai-client.js";
 
 test("GenAI poller drops completed payloads when a newer generation wins", async () => {
   let currentGeneration = 1;
@@ -111,4 +112,32 @@ test("GenAI poller rejects when the poll request itself fails (network error)", 
   );
 
   assert.equal(pollCount, 1);
+});
+
+test("a superseded GenAI request is cancelled even before its job id is known", () => {
+  const sent = [];
+  const fetchImpl = (url, options) => {
+    sent.push({ url, ...options });
+    return Promise.resolve({});
+  };
+  // The POST was aborted (or the tab closed) before its 202 was read.
+  cancelGenAiRequest({ jobId: null, requestId: "req-1234", clientId: "tab", fetchImpl });
+  cancelGenAiRequest({ jobId: "gj_abc", requestId: "req-1234", clientId: "tab", fetchImpl });
+  cancelGenAiRequest({ jobId: null, requestId: null, clientId: "tab", fetchImpl });
+  assert.deepEqual(sent.map((entry) => entry.url), ["/api/genai/request/req-1234", "/api/genai/job/gj_abc"]);
+  for (const entry of sent) {
+    assert.equal(entry.method, "DELETE");
+    assert.equal(entry.keepalive, true, "must survive the tab closing");
+    assert.equal(entry.headers["x-genai-client-id"], "tab");
+  }
+});
+
+test("api.js sends the request id and cancels on supersede and on pagehide", () => {
+  const api = fs.readFileSync(new URL("../src/api.js", import.meta.url), "utf8");
+  const genAi = api.slice(api.indexOf("async function loadGenAiPrompt"));
+  assert.match(genAi, /beginLoadRequest\("genai", resolvedQuery, \{[^}]*genAiRequestId: requestId/);
+  assert.match(genAi, /async: true,\s*requestId,/);
+  const cancel = api.slice(api.indexOf("function cancelActiveLoadRequest"), api.indexOf("function beginLoadRequest"));
+  assert.match(cancel, /requestId: activeLoadRequest\.genAiRequestId/);
+  assert.match(api, /window\.addEventListener\("pagehide", cancelActiveLoadRequest\)/);
 });

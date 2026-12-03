@@ -131,7 +131,7 @@ export function isBlockedIpv6(address) {
   return false;
 }
 
-function parseIpv6Groups(address) {
+export function parseIpv6Groups(address) {
   let input = normalizeAddress(address);
   const ipv4Match = input.match(/(^|:)(\d{1,3}(?:\.\d{1,3}){3})$/);
   if (ipv4Match) {

@@ -349,6 +349,45 @@ test("/api/genai async job: cancellation marks job cancelled", async () => {
   }, { MOCK_SDAPI_RESPONSE_DELAY_MS: "200" });
 });
 
+// The client cancels by request id when it never read the job id: superseded
+// mid-POST, or the tab closed. Two orders reach the server.
+test("/api/genai async: a cancel that beats its POST stops the job before anything is bought", async () => {
+  await withA1111({}, async ({ server, mock }) => {
+    const headers = { "content-type": "application/json", "x-genai-client-id": "tab-1" };
+    const cancel = await fetch(`${server.base}/api/genai/request/req-before-0001`, { method: "DELETE", headers });
+    assert.equal(cancel.status, 200);
+    assert.equal((await cancel.json()).cancelled, 0);
+
+    const start = await fetch(`${server.base}/api/genai`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ prompt: "never wanted", count: 3, async: true, requestId: "req-before-0001" })
+    });
+    assert.equal(start.status, 409);
+    const log = await (await fetch(`${mock.base}/requests`)).json();
+    assert.equal(log.requests.length, 0, "the provider was never called");
+    assert.equal((await queryLogEvents(server, "genai.superseded", 1)).length, 1);
+    assert.equal((await queryLogEvents(server, "genai.started")).length, 0);
+  });
+});
+
+test("/api/genai async: a cancel by request id after the 202 cancels the job", async () => {
+  await withA1111({}, async ({ server }) => {
+    const headers = { "content-type": "application/json", "x-genai-client-id": "tab-2" };
+    const start = await fetch(`${server.base}/api/genai`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ prompt: "superseded", count: 3, async: true, requestId: "req-after-0001" })
+    });
+    assert.equal(start.status, 202);
+    const { jobId } = await start.json();
+    const cancel = await fetch(`${server.base}/api/genai/request/req-after-0001`, { method: "DELETE", headers });
+    assert.equal((await cancel.json()).cancelled, 1);
+    const poll = await (await fetch(`${server.base}/api/genai/job/${jobId}`)).json();
+    assert.equal(poll.status, "cancelled");
+  }, { MOCK_SDAPI_DELAY_MS: "200" });
+});
+
 test("/api/genai vary: uses source image dimensions after size settings change", async () => {
   await withA1111({ GENAI_WIDTH: "448", GENAI_HEIGHT: "448", GENAI_STEPS: "3" }, async ({ server, mock }) => {
     const gen = await fetch(`${server.base}/api/genai`, {

@@ -12,7 +12,7 @@
 // costs the tunnel some depth cue.
 
 import * as THREE from "three";
-import { renderer, scene } from "./scene.js";
+import { scene } from "./scene.js";
 import { state } from "./state.js";
 
 // Big enough to sit outside anything the tunnel draws (camera far is 2000) and

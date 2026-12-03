@@ -220,7 +220,8 @@ export async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TI
     try {
       response = await undiciFetch(nextUrl, {
         ...options,
-        signal: controller.signal,
+        // A caller's signal (a cancelled GenAI job) aborts as well as the deadline.
+        signal: options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
         redirect: "manual",
         dispatcher: createPinnedDispatcher(addresses)
       });

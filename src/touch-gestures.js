@@ -534,7 +534,7 @@ function stepTouchGestures(prev, {
         dtS: step
       });
       // Signs match the hand grab and the desktop mouse
-      // (input.js applyDesktopSpherePointerDelta): finger right turns the sphere
+      // (the old mouse drag): finger right turns the sphere
       // so content moves right (negative yaw), finger up moves content up
       // (positive pitch). Screen y grows downward, hence the one negation.
       const targetYawRad = -grabAngleTarget(

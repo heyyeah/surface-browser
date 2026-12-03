@@ -2,7 +2,7 @@
 // camera advance along the path, and the world transform / portal clip plane.
 
 import * as THREE from "three";
-import { loadProxiedTexture } from "./proxied-texture.js";
+import { loadProxiedTexture, proxiedImageUrl } from "./proxied-texture.js";
 import { requestDepth } from "./depth.js";
 import { xrHeadCamera } from "./xr-head-camera.js";
 import {
@@ -15,7 +15,7 @@ import {
   AppState
 } from "./constants.js";
 import { state } from "./state.js";
-import { stepImageFeed, tunnelRunStartRing } from "./tunnel-run.js";
+import { createPanelLoadCount, stepImageFeed, tunnelRunStartRing } from "./tunnel-run.js";
 import { ringsInput, segmentsInput } from "./dom.js";
 import {
   renderer,
@@ -62,8 +62,7 @@ const TUNNEL_WRAP_SAFETY_RINGS = SPHERE_ENTRY_LEAD_RINGS + SPHERE_EXIT_DISTANCE_
 const TUNNEL_PANEL_MIN_FORWARD_RINGS = 90;
 // The floor that keeps images apart however fast they arrive.
 const TUNNEL_PANEL_SPACING_RINGS = IMAGE_SPAWN_SPACING_RINGS;
-let tunnelPanelGeneration = 0;
-let pendingTunnelPanelLoads = 0;
+const panelLoads = createPanelLoadCount();
 const _xrHeadPosition = new THREE.Vector3();
 const _xrHeadCentering = new THREE.Matrix4();
 
@@ -258,8 +257,7 @@ function disposeDetachedImagePanel(root, mesh) {
 }
 
 function clearPanels() {
-  tunnelPanelGeneration += 1;
-  pendingTunnelPanelLoads = 0;
+  panelLoads.reset();
   state.pendingPanelItems = [];
   state.spawnProgress = 0;
   for (const panel of imagePanels) {
@@ -269,8 +267,7 @@ function clearPanels() {
 }
 
 function clearSpawnedPanels() {
-  tunnelPanelGeneration += 1;
-  pendingTunnelPanelLoads = 0;
+  panelLoads.reset();
   for (const panel of imagePanels) {
     disposeImagePanel(panel);
   }
@@ -322,7 +319,7 @@ function applySwiftPanelOrientation(mesh, forward, up) {
 }
 
 function spawnPanel(item, index) {
-  const generation = tunnelPanelGeneration;
+  const generation = panelLoads.generation;
   const geometry = buildCurvedPlaneGeometry({
     radius: 1.9,
     arcLength: 3.85,
@@ -351,21 +348,12 @@ function spawnPanel(item, index) {
     index,
     spawnRing: null,
     currentOpacity: 0,
-    targetOpacity: hasLink ? 0.92 : 0.72,
-    failed: false
+    targetOpacity: hasLink ? 0.92 : 0.72
   };
-  let loadTracked = true;
-  pendingTunnelPanelLoads += 1;
-  const finishLoad = () => {
-    if (!loadTracked) {
-      return;
-    }
-    loadTracked = false;
-    pendingTunnelPanelLoads = Math.max(0, pendingTunnelPanelLoads - 1);
-  };
+  const finishLoad = panelLoads.begin();
 
   const attachPanel = () => {
-    if (generation !== tunnelPanelGeneration) {
+    if (generation !== panelLoads.generation) {
       return false;
     }
     if (!root.parent) {
@@ -395,14 +383,12 @@ function spawnPanel(item, index) {
     return true;
   };
 
-  const proxyUrl = item.imageUrl.startsWith("data:image/") || item.imageUrl.startsWith("/")
-    ? item.imageUrl
-    : `/api/proxy/image?url=${encodeURIComponent(item.imageUrl)}`;
+  const proxyUrl = proxiedImageUrl(item.imageUrl);
   loadProxiedTexture(
     proxyUrl,
     (texture) => {
       finishLoad();
-      if (generation !== tunnelPanelGeneration) {
+      if (generation !== panelLoads.generation) {
         texture.dispose();
         disposeDetachedImagePanel(root, mesh);
         return;
@@ -420,7 +406,7 @@ function spawnPanel(item, index) {
     () => {
       finishLoad();
       // Image couldn't be fetched/decoded (source 403, oversized, etc.).
-      if (generation !== tunnelPanelGeneration) {
+      if (generation !== panelLoads.generation) {
         disposeDetachedImagePanel(root, mesh);
         return;
       }
@@ -446,11 +432,6 @@ function updatePanelFades(dt) {
       panel.currentOpacity = Math.max(panel.targetOpacity, panel.currentOpacity - fadeStep);
     }
     panel.mesh.material.opacity = panel.currentOpacity;
-
-    if (panel.failed && panel.currentOpacity <= 0.001) {
-      disposeImagePanel(panel);
-      imagePanels.splice(i, 1);
-    }
   }
 }
 
@@ -469,7 +450,7 @@ function appendImagePanels(items) {
   if (!Array.isArray(items) || items.length === 0) {
     return;
   }
-  const visibleAndPending = imagePanels.length + state.pendingPanelItems.length + pendingTunnelPanelLoads;
+  const visibleAndPending = imagePanels.length + state.pendingPanelItems.length + panelLoads.pending;
   const remaining = Math.max(0, MAX_PANELS - visibleAndPending);
   if (remaining === 0) {
     return;
@@ -488,7 +469,7 @@ function updatePanelSpawning(dt) {
     progress: state.spawnProgress,
     ringsPerSecond: state.cameraSpeed / state.tunnelConfig.distBetweenRings,
     dtS: dt,
-    loadsInFlight: pendingTunnelPanelLoads
+    loadsInFlight: panelLoads.pending
   });
   state.spawnProgress = feed.progress;
   if (feed.spawn) {
@@ -497,7 +478,7 @@ function updatePanelSpawning(dt) {
 }
 
 function tunnelPanelLoadsPending() {
-  return pendingTunnelPanelLoads > 0;
+  return panelLoads.pending > 0;
 }
 
 function flushPendingPanelSpawnsForDebug() {

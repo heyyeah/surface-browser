@@ -74,3 +74,35 @@ export function stepImageFeed({ progress, ringsPerSecond, dtS, loadsInFlight }) 
   }
   return { progress: next, spawn: false };
 }
+
+// Tunnel image loads in flight, per panel generation. A clear starts a new
+// generation at zero; a load begun before it must not decrement the new count,
+// or the feed cap and the sphere's "still loading" gate read too low.
+export function createPanelLoadCount() {
+  let generation = 0;
+  let pending = 0;
+  return {
+    get generation() {
+      return generation;
+    },
+    get pending() {
+      return pending;
+    },
+    reset() {
+      generation += 1;
+      pending = 0;
+    },
+    // Returns the load's finish(), safe to call more than once.
+    begin() {
+      const own = generation;
+      let open = true;
+      pending += 1;
+      return () => {
+        if (open && own === generation) {
+          pending -= 1;
+        }
+        open = false;
+      };
+    }
+  };
+}

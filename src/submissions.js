@@ -2,6 +2,7 @@
 // VR panel alike.
 
 import { BookmarkKind } from "../shared/bookmark-presets.js";
+import { t } from "./i18n.js";
 
 const SUBMISSION_NAME_MAX_CHARS = 80;
 
@@ -16,6 +17,25 @@ const KIND_FOR_MODE = Object.freeze({
   image_search: BookmarkKind.IMAGE_SEARCH,
   genai: BookmarkKind.GENAI_PROMPT
 });
+
+const MODE_LABEL_KEY_FOR_KIND = Object.freeze({
+  [BookmarkKind.WEB_PAGE]: "vr.mode.web",
+  [BookmarkKind.IMAGE_SEARCH]: "vr.chip.search",
+  [BookmarkKind.GENAI_PROMPT]: "vr.mode.genai"
+});
+
+// Unknown kinds and modes read as a web page, the default.
+function omnibarModeForBookmarkKind(kind) {
+  return MODE_FOR_KIND[kind] ?? "url";
+}
+
+function bookmarkKindForOmnibarMode(mode) {
+  return KIND_FOR_MODE[mode] ?? BookmarkKind.WEB_PAGE;
+}
+
+function bookmarkModeLabel(kind) {
+  return t(MODE_LABEL_KEY_FOR_KIND[kind] || "vr.mode.web");
+}
 
 let submissionsEnabled = false;
 
@@ -67,8 +87,11 @@ async function sendSubmission({ kind, query, name }) {
 }
 
 export {
+  bookmarkKindForOmnibarMode,
+  bookmarkModeLabel,
   defaultSubmissionName,
   isSubmissionsEnabled,
+  omnibarModeForBookmarkKind,
   sendSubmission,
   setSubmissionsEnabled,
   submissionDefaults

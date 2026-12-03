@@ -508,13 +508,9 @@ function updateStateMachine(dt) {
 }
 
 export {
-  setSceneBackgroundColor,
   setSceneToTunnelColors,
   setSceneToSphereColors,
-  updateTransitionFog,
-  maybeTransitionFromTunnelToSphere,
   updateStateMachine,
   prepareForTunnelRun,
-  restartCycleFromCurrentQuery,
   jumpToSphereEntryForDebug
 };

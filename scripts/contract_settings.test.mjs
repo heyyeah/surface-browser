@@ -286,6 +286,67 @@ test("GET /api/settings: masks secrets after a PUT sets one", async () => {
   }
 });
 
+test("PUT /api/settings: the saved file keeps its mode (it holds API keys)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "surface-browser-settings-mode-"));
+  const settingsPath = path.join(dir, "settings.local.json");
+  fs.writeFileSync(settingsPath, "{}\n");
+  fs.chmodSync(settingsPath, 0o600);
+  const server = await startServer({ SETTINGS_FILE_PATH: settingsPath });
+  try {
+    const put = await fetch(`${server.base}/api/settings`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ settings: { SERPER_API_KEY: "supersecretapikey1234" } })
+    });
+    assert.equal(put.status, 200);
+    assert.equal(fs.statSync(settingsPath).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(fs.readFileSync(settingsPath, "utf8")).SERPER_API_KEY, "supersecretapikey1234");
+  } finally {
+    await server.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PUT /api/settings: a failed write changes nothing", { skip: process.getuid?.() === 0 && "root ignores the read-only dir" }, async () => {
+  // Its own directory, made read-only after boot, so the temp file cannot be
+  // created. The disk-full / read-only-mount case on a real box.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "surface-browser-settings-ro-"));
+  const settingsPath = path.join(dir, "settings.local.json");
+  fs.writeFileSync(settingsPath, `${JSON.stringify({ GENAI_COUNT: 4 })}\n`);
+  const server = await startServer({ SETTINGS_FILE_PATH: settingsPath });
+  try {
+    fs.chmodSync(settingsPath, 0o400);
+    fs.chmodSync(dir, 0o500);
+    const put = await fetch(`${server.base}/api/settings`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ settings: { GENAI_COUNT: 7 } })
+    });
+    assert.equal(put.status, 500);
+    const get = await (await fetch(`${server.base}/api/settings`)).json();
+    assert.equal(get.settings.GENAI_COUNT.value, 4, "the running settings are the saved ones");
+    assert.deepEqual(fs.readdirSync(dir), ["settings.local.json"]);
+    assert.equal(JSON.parse(fs.readFileSync(settingsPath, "utf8")).GENAI_COUNT, 4);
+  } finally {
+    fs.chmodSync(dir, 0o700);
+    await server.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a corrupt settings file is reported at boot, not silently dropped", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "surface-browser-settings-torn-"));
+  const settingsPath = path.join(dir, "settings.local.json");
+  fs.writeFileSync(settingsPath, "{\"GENAI_COUNT\": 4,\n  \"GENAI_");
+  const server = await startServer({ SETTINGS_FILE_PATH: settingsPath });
+  try {
+    assert.match(server.stderr(), /SETTINGS NOT LOADED: .*settings\.local\.json is unreadable/);
+  } finally {
+    await server.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("HIDE_SETTINGS=1: settings endpoints 404", async () => {
   const server = await startServer({ HIDE_SETTINGS: "1" });
   try {

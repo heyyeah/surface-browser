@@ -102,6 +102,7 @@ import {
   cancelAllGenAiProgressJobs,
   genAiResultCache,
   handleCancelGenAiJob,
+  handleCancelGenAiRequest,
   handleGenAi,
   handleGenAiJob,
   initGenAiJobs,
@@ -144,8 +145,8 @@ const RATE_LIMIT_READ_REQUESTS_PER_WINDOW = parseNonNegativeInteger(
 // strips. /api/genai/source/import is deliberately not here: it downloads a
 // remote image and belongs with the expensive routes.
 // XR diag rides the high tier: a headset session posts in bursts, but it must
-// not be unlimited.
-const CHEAP_READ_ROUTE = /^\/api\/(?:genai\/(?:job|image)\/|proxy\/image|debug\/xr)/;
+// not be unlimited. So does a GenAI cancel: a 429 on one leaves a paid job running.
+const CHEAP_READ_ROUTE = /^\/api\/(?:genai\/(?:job|image|request)\/|proxy\/image|debug\/xr)/;
 // /api/extract's cheerio parse and /api/proxy/image's sharp decode each cost a
 // real chunk of heap per in-flight request, so a burst of scrapes can OOM a small
 // host. This ceiling is global, unlike the per-IP RATE_LIMIT: it protects memory
@@ -546,22 +547,30 @@ app.put("/api/settings", (req, res) => {
     return;
   }
 
+  let nextOverrides;
   try {
-    const nextOverrides = validateSettingsUpdate(req.body?.settings || req.body || {});
-    replaceSettingsOverrides(nextOverrides);
-    genAiResultCache.clear();
-    cancelAllGenAiProgressJobs();
-    // A settings write can change the search provider or museum-safe mode, both
-    // of which are baked into a cached result.
-    searchResultCache.clear();
-    res.json({
-      ok: true,
-      settings: getPublicSettings(),
-      meta: getSettingsMeta()
-    });
+    nextOverrides = validateSettingsUpdate(req.body?.settings || req.body || {});
   } catch (err) {
     res.status(400).json({ error: err.message });
+    return;
   }
+  try {
+    replaceSettingsOverrides(nextOverrides);
+  } catch (err) {
+    console.error(`Settings save failed, nothing changed: ${err.message}`);
+    res.status(500).json({ error: `Could not save settings: ${err.message}` });
+    return;
+  }
+  genAiResultCache.clear();
+  cancelAllGenAiProgressJobs();
+  // A settings write can change the search provider or museum-safe mode, both
+  // of which are baked into a cached result.
+  searchResultCache.clear();
+  res.json({
+    ok: true,
+    settings: getPublicSettings(),
+    meta: getSettingsMeta()
+  });
 });
 
 // Favourites editing rides on settings: absent where settings are hidden (the
@@ -724,6 +733,8 @@ app.get("/api/genai/image/:id", handleGenAiImage);
 app.get("/api/genai/job/:id", handleGenAiJob);
 
 app.delete("/api/genai/job/:id", handleCancelGenAiJob);
+
+app.delete("/api/genai/request/:requestId", handleCancelGenAiRequest);
 
 // --- the pool review page (local only) -------------------------------------
 //

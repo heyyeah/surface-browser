@@ -465,7 +465,23 @@ function humanizeErrorCode(code) {
   }
 }
 
+// Drops every callback once isCurrent() is false. stop() on a server-STT session
+// still transcribes, so a session its owner has discarded can deliver a final
+// transcript seconds later.
+function guardVoiceCallbacks(callbacks, isCurrent) {
+  const guarded = {};
+  for (const [name, fn] of Object.entries(callbacks)) {
+    guarded[name] = (arg) => {
+      if (isCurrent()) {
+        fn(arg);
+      }
+    };
+  }
+  return guarded;
+}
+
 export {
+  guardVoiceCallbacks,
   isVoiceSupported,
   startVoiceDictation,
   isServerSttEnabled,

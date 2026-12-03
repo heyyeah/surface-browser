@@ -75,6 +75,13 @@ async function fetchBlobLimited(url, attempt) {
   }
 }
 
+// data: images and same-origin paths load as they are; web images go through the proxy.
+function proxiedImageUrl(imageUrl) {
+  return imageUrl.startsWith("data:image/") || imageUrl.startsWith("/")
+    ? imageUrl
+    : `/api/proxy/image?url=${encodeURIComponent(imageUrl)}`;
+}
+
 // `onBlob` gets the fetched bytes (proxied URLs only); the depth spike reuses them.
 function loadProxiedTexture(url, onLoad, onError, { onBlob } = {}) {
   if (!url.startsWith("/api/proxy/image")) {
@@ -112,4 +119,4 @@ function loadProxiedTexture(url, onLoad, onError, { onBlob } = {}) {
   tryFetch(0);
 }
 
-export { loadProxiedTexture, loadedImageCopy };
+export { loadProxiedTexture, loadedImageCopy, proxiedImageUrl };

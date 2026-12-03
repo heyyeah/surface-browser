@@ -38,6 +38,8 @@ import {
 import { setXrSessionAttempt, logXrEvent } from "./xr-diag.js";
 import { registerCaptureHideables } from "./capture-hide.js";
 import { t } from "./i18n.js";
+import { drawRoundedRect } from "./ui-icons.js";
+import { createFlatUiTexture } from "./flat-texture.js";
 
 const FOOTER_DISTANCE = 2.4;
 const FOOTER_HEIGHT_OFFSET = -0.92;
@@ -232,10 +234,6 @@ function setResultsCollapsed(collapsed, { persist = true } = {}) {
     writeStoredResultsCollapsed(resultsCollapsed);
   }
   applyResultsVisibility();
-}
-
-function isResultsCollapsed() {
-  return resultsCollapsed;
 }
 
 function setupResultsDisclosure() {
@@ -550,12 +548,6 @@ function sphereIdentityForItem(item, panel, loadMode = state.currentLoadMode, ma
   );
 }
 
-function sphereIdentityText() {
-  const panel = spherePanels[state.sphereSelectedIndex];
-  const item = panel ? state.extractedItems[panel.itemIndex] : null;
-  return sphereIdentityForItem(item, panel);
-}
-
 function compactText(text, max = FOOTER_MAX_TEXT) {
   const value = String(text || "").replace(/\s+/g, " ").trim();
   if (value.length <= max) {
@@ -596,15 +588,9 @@ function ensureVrStatusFooter() {
   statusFooterCanvas.width = FOOTER_CANVAS_WIDTH;
   statusFooterCanvas.height = FOOTER_CANVAS_HEIGHT;
   statusFooterCtx = statusFooterCanvas.getContext("2d");
-  statusFooterTexture = new THREE.CanvasTexture(statusFooterCanvas);
-  statusFooterTexture.colorSpace = THREE.SRGBColorSpace;
-  // Flat head-on UI quad; see the note in vrpanel.js createPanelSurface().
   // 1024 px over 1.75 m = 585 texels/m, read at FOOTER_DISTANCE = 2.4 m (~590
-  // screen px/m), so a mip chain could never be sampled. minFilter must move with
-  // generateMipmaps or the quad renders black.
-  statusFooterTexture.generateMipmaps = false;
-  statusFooterTexture.minFilter = THREE.LinearFilter;
-  statusFooterTexture.magFilter = THREE.LinearFilter;
+  // screen px/m), so a mip chain could never be sampled.
+  statusFooterTexture = createFlatUiTexture(statusFooterCanvas);
   const geometry = new THREE.PlaneGeometry(FOOTER_WIDTH_M, FOOTER_HEIGHT_M);
   const material = new THREE.MeshBasicMaterial({
     map: statusFooterTexture,
@@ -631,7 +617,7 @@ function drawVrStatusFooter(text) {
     return;
   }
   ctx.fillStyle = "rgba(7, 12, 20, 0.82)";
-  roundRect(ctx, 6, 8, FOOTER_CANVAS_WIDTH - 12, FOOTER_CANVAS_HEIGHT - 16, 18);
+  drawRoundedRect(ctx, 6, 8, FOOTER_CANVAS_WIDTH - 12, FOOTER_CANVAS_HEIGHT - 16, 18);
   ctx.fill();
   ctx.strokeStyle = "rgba(83, 169, 255, 0.42)";
   ctx.lineWidth = 2;
@@ -691,17 +677,6 @@ function ellipsizeVrFooterLine(ctx, text, maxWidth) {
     line = line.slice(0, -1).trimEnd();
   }
   return `${line}${ellipsis}`;
-}
-
-function roundRect(ctx, x, y, w, h, radius) {
-  const r = Math.min(radius, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y + h - r, r);
-  ctx.arcTo(x, y, x + r, y, r);
-  ctx.closePath();
 }
 
 function updateStatusFooter() {
@@ -1109,7 +1084,5 @@ export {
   setImageListEnabled,
   isImageListEnabled,
   syncSelectedResultRow,
-  setResultsCollapsed,
-  isResultsCollapsed,
   sphereIdentityForItem
 };

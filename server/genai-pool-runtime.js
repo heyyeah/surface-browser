@@ -198,25 +198,33 @@ export function handlePoolSuppress(req, res) {
     }
     poolSuppression = { ...poolSuppression, records, ids: new Set(records.keys()) };
   }
+  let grownError = null;
   if (grownIds.length) {
     const result = removeGrownMembers(grownGenAiPool, grownIds);
     if (result.error) {
-      res.status(500).json({ error: `Could not delete from ${grownGenAiPool.dir}: ${result.error}` });
-      return;
-    }
-    grownGenAiPool = result.store;
-    for (const cacheKey of poolReviewThumbnails.keys()) {
-      if (grownIds.includes(cacheKey.slice(0, cacheKey.lastIndexOf(":")))) {
-        poolReviewThumbnails.delete(cacheKey);
+      grownError = result.error;
+    } else {
+      grownGenAiPool = result.store;
+      for (const cacheKey of poolReviewThumbnails.keys()) {
+        if (grownIds.includes(cacheKey.slice(0, cacheKey.lastIndexOf(":")))) {
+          poolReviewThumbnails.delete(cacheKey);
+        }
       }
     }
   }
-  const changed = tombstonesChanged + grownIds.length;
+  // Rebuilt even when the grown delete failed: the tombstones written above are
+  // already on disk, and a retry skips them, so this is the only chance to stop
+  // serving those images before a restart.
+  const changed = tombstonesChanged + (grownError ? 0 : grownIds.length);
   if (changed) {
     genAiPool.rebuild();
     // A cached result replays above the draw, so a deleted image could
     // otherwise still come back for the rest of the cache's TTL.
     genAiResultCache.clear();
+  }
+  if (grownError) {
+    res.status(500).json({ error: `Could not delete from ${grownGenAiPool.dir}: ${grownError}` });
+    return;
   }
   res.json({ ok: true, changed, suppressedCount: genAiPool.pool.suppressedCount, memberCount: genAiPool.pool.memberCount });
 }

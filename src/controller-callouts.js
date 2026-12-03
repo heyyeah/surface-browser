@@ -31,6 +31,7 @@ import { state } from "./state.js";
 import { isPanelVisible } from "./vrpanel.js";
 import { t } from "./i18n.js";
 import { drawIcon } from "./ui-icons.js";
+import { createFlatUiTexture } from "./flat-texture.js";
 import {
   createWristSummonState,
   updateWristSummonState,
@@ -157,14 +158,8 @@ function makeCanvasTexture(width, height) {
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(width));
   canvas.height = Math.max(1, Math.round(height));
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
   // No mip chain: at this density the chain gets sampled and text comes out at half resolution.
-  texture.generateMipmaps = false;
-  texture.minFilter = THREE.LinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  texture.anisotropy = 1;
-  return { canvas, texture };
+  return { canvas, texture: createFlatUiTexture(canvas) };
 }
 
 // Depth-testing is OFF, unlike the wrist panel: a mark sits on a button, coplanar

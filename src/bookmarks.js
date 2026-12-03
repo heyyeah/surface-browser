@@ -1,12 +1,12 @@
 // The favourites list (built-in presets until edited) and the flat Bookmarks menu.
 
-import { loadAndExtractUrl, loadGenAiPrompt, loadImageSearch } from "./api.js";
-import { bookmarksBtn, bookmarksMenu, urlInput } from "./dom.js";
-import { setAddressFeedback, focusSceneCanvas, setStatus } from "./ui.js";
+import { loadBookmark } from "./api.js";
+import { bookmarksBtn, bookmarksMenu } from "./dom.js";
+import { setStatus } from "./ui.js";
 import { BookmarkKind, DEFAULT_BOOKMARKS, bookmarkTitle, pickStartBookmarks } from "../shared/bookmark-presets.js";
 import { addFavourite } from "../shared/favourites.js";
 import { t } from "./i18n.js";
-import { isSubmissionsEnabled } from "./submissions.js";
+import { bookmarkModeLabel, isSubmissionsEnabled } from "./submissions.js";
 import { openSubmitDialog } from "./submit-dialog.js";
 import { openFavouritesDialog } from "./favourites-dialog.js";
 import { settingsRequestHeaders } from "./settings.js";
@@ -105,16 +105,6 @@ function startFavoriteBookmarks() {
   return startBookmarks;
 }
 
-function bookmarkModeLabel(kind) {
-  if (kind === BookmarkKind.IMAGE_SEARCH) {
-    return t("vr.chip.search");
-  }
-  if (kind === BookmarkKind.GENAI_PROMPT) {
-    return t("vr.mode.genai");
-  }
-  return t("vr.mode.web");
-}
-
 function setBookmarksMenuOpen(open) {
   if (!bookmarksBtn || !bookmarksMenu) {
     return;
@@ -134,26 +124,7 @@ function toggleBookmarksMenu() {
 
 async function activateBookmark(bookmark) {
   setBookmarksMenuOpen(false);
-  urlInput.value = bookmark.value;
-  setAddressFeedback(null);
-  window.dispatchEvent(new CustomEvent("surface-browser:bookmark-activated", {
-    detail: { kind: bookmark.kind }
-  }));
-
-  if (bookmark.kind === BookmarkKind.IMAGE_SEARCH) {
-    await loadImageSearch({ query: bookmark.value });
-    focusSceneCanvas();
-    return;
-  }
-
-  if (bookmark.kind === BookmarkKind.GENAI_PROMPT) {
-    await loadGenAiPrompt({ query: bookmark.value });
-    focusSceneCanvas();
-    return;
-  }
-
-  await loadAndExtractUrl({ query: bookmark.value });
-  focusSceneCanvas();
+  await loadBookmark(bookmark);
 }
 
 function menuRow(modeText, modeClass, titleText, ariaLabel, tooltip, onClick) {
@@ -260,7 +231,6 @@ export {
   BookmarkKind,
   DEFAULT_BOOKMARKS,
   activateBookmark,
-  bookmarkModeLabel,
   bookmarkTitle,
   currentFavourites,
   isGenAiBookmarksEnabled,

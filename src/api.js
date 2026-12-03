@@ -6,15 +6,16 @@ import { logXrEvent } from "./xr-diag.js";
 import { DEBUG_UI } from "./config.js";
 import { AppState, GENAI_MIN_TUNNEL_DISPLAY_MS } from "./constants.js";
 import { urlInput, fallbackInput, extractLabel, resultsPanel, historyLabel } from "./dom.js";
-import { runGenAiJob } from "./genai-client.js";
+import { cancelGenAiRequest, createGenAiClientId, runGenAiJob } from "./genai-client.js";
 import { SESSION_HEADERS, SESSION_ID } from "./session-id.js";
 import { appendImagePanels, setImagePanels } from "./tunnel.js";
 import { loadedImageCopy } from "./proxied-texture.js";
 import { prepareForTunnelRun } from "./transitions.js";
-import { setAddressFeedback, setStatus, isImageListEnabled } from "./ui.js";
+import { setAddressFeedback, setStatus, isImageListEnabled, focusSceneCanvas } from "./ui.js";
+import { BookmarkKind } from "../shared/bookmark-presets.js";
 import { genAiBatchCount } from "./settings.js";
 import { resetGenAiRequestLabels } from "./tunnel-progress.js";
-import { genAiAddressText, resolveBackTarget } from "./navigation.js";
+import { genAiAddressText, pendingDestination, resolveBackTarget } from "./navigation.js";
 import { hasNavigableUrlShape, urlShapeReason } from "../shared/url-shape.js";
 import { t } from "./i18n.js";
 
@@ -23,6 +24,8 @@ const activeLoadRequest = {
   generation: 0,
   controller: null,
   genAiJobId: null,
+  // Sent with a GenAI POST; cancels it before its job id is known.
+  genAiRequestId: null,
   // What the request is for, so Back can tell a new destination from a reload.
   // Null for a load Back itself started.
   target: null
@@ -281,16 +284,22 @@ function cancelActiveLoadRequest() {
   if (activeLoadRequest.controller) {
     activeLoadRequest.controller.abort();
   }
-  if (activeLoadRequest.genAiJobId) {
-    void fetch(`/api/genai/job/${encodeURIComponent(activeLoadRequest.genAiJobId)}`, {
-      method: "DELETE"
-    }).catch(() => {});
-  }
+  cancelGenAiRequest({
+    jobId: activeLoadRequest.genAiJobId,
+    requestId: activeLoadRequest.genAiRequestId,
+    clientId: GENAI_CLIENT_ID
+  });
   activeLoadRequest.controller = null;
   activeLoadRequest.genAiJobId = null;
+  activeLoadRequest.genAiRequestId = null;
 }
 
-function beginLoadRequest(mode, query, { source = null, recordHistory = true } = {}) {
+// A closed tab cannot poll, so a batch it started would only be bought.
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", cancelActiveLoadRequest);
+}
+
+function beginLoadRequest(mode, query, { source = null, recordHistory = true, genAiRequestId = null } = {}) {
   cancelActiveLoadRequest();
   // A load Back started is not a new destination: a second Back while it runs
   // must go further back, not return to the page it is leaving.
@@ -299,6 +308,7 @@ function beginLoadRequest(mode, query, { source = null, recordHistory = true } =
   activeLoadRequest.generation += 1;
   activeLoadRequest.controller = new AbortController();
   activeLoadRequest.genAiJobId = null;
+  activeLoadRequest.genAiRequestId = genAiRequestId;
   state.cycleRequestInFlight = true;
   // Progress is per request, not per live tunnel panel; this also covers cycle
   // reloads, whose tunnel scene is prepared before this fetch.
@@ -335,6 +345,7 @@ function finishLoadRequest(generation) {
   }
   activeLoadRequest.controller = null;
   activeLoadRequest.genAiJobId = null;
+  activeLoadRequest.genAiRequestId = null;
   state.cycleRequestInFlight = false;
 }
 
@@ -747,7 +758,8 @@ async function loadGenAiPrompt({
     urlInput.value = addressText;
   }
 
-  const request = beginLoadRequest("genai", resolvedQuery, { source, recordHistory });
+  const requestId = createGenAiClientId();
+  const request = beginLoadRequest("genai", resolvedQuery, { source, recordHistory, genAiRequestId: requestId });
   setAddressFeedback(null);
   setStatus(t(cycleReload ? "status.regenerating" : "status.generating"));
   extractLabel.textContent = "";
@@ -781,6 +793,7 @@ async function loadGenAiPrompt({
         source,
         cacheKey,
         async: true,
+        requestId,
         // The server owns count/settings; no client-side batching.
         seed,
         ...(unattended ? { unattended: true } : {})
@@ -948,35 +961,11 @@ async function loadRequestByMode({
   });
 }
 
-// The destination the viewer is heading to but has not reached: a request still
-// running, an image import, or a sphere exit toward a link.
-function pendingDestination() {
-  if (state.cycleRequestInFlight) {
-    return activeLoadRequest.target;
-  }
-  // The tunnel was entered for a load that failed: the viewer is on neither page,
-  // so Back returns to the one they left rather than the one before it.
-  if (state.menuLoad?.failed && state.extractedItems.length === 0) {
-    return state.menuLoad;
-  }
-  if (state.genAiLaunch) {
-    return { mode: "genai", query: null };
-  }
-  if (state.pendingExitQuery) {
-    return {
-      mode: state.pendingExitMode || state.currentLoadMode,
-      query: state.pendingExitQuery,
-      source: state.pendingExitSource
-    };
-  }
-  return null;
-}
-
 function backTarget() {
   return resolveBackTarget({
     history: state.navigationHistory,
     current: state.lastSuccessfulRequest,
-    pending: pendingDestination()
+    pending: pendingDestination(state, activeLoadRequest.target)
   });
 }
 
@@ -1065,6 +1054,24 @@ async function goBack() {
   });
 }
 
+// A bookmark picked from the flat menu or the VR panel: fill the address bar,
+// load by kind, return focus to the scene.
+async function loadBookmark(bookmark) {
+  urlInput.value = bookmark.value;
+  setAddressFeedback(null);
+  window.dispatchEvent(new CustomEvent("surface-browser:bookmark-activated", {
+    detail: { kind: bookmark.kind }
+  }));
+  if (bookmark.kind === BookmarkKind.IMAGE_SEARCH) {
+    await loadImageSearch({ query: bookmark.value });
+  } else if (bookmark.kind === BookmarkKind.GENAI_PROMPT) {
+    await loadGenAiPrompt({ query: bookmark.value });
+  } else {
+    await loadAndExtractUrl({ query: bookmark.value });
+  }
+  focusSceneCanvas();
+}
+
 export {
   canGoBack,
   renderResults,
@@ -1073,5 +1080,6 @@ export {
   loadImageSearch,
   loadGenAiPrompt,
   loadRequestByMode,
+  loadBookmark,
   goBack
 };

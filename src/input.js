@@ -40,7 +40,7 @@ import {
   _handHeadPosition,
   _handNdc
 } from "./scene.js";
-import { clamp } from "./helpers.js";
+import { clamp, readJointPosition } from "./helpers.js";
 import {
   getActiveCamera,
   markSphereInteraction as markSphereInteractionOnly,
@@ -49,7 +49,6 @@ import {
   clampSphereViewOffsetToAxis,
   applySphereZoomDelta,
   applySphereRotationDelta,
-  applySpherePointerRotation,
   applySphereGrabRotation,
   applySphereRollRotation,
   activateSelectedSphereLink,
@@ -188,7 +187,6 @@ const ZOOMED_SLOWDOWN_START = 0.28;
 // ZOOMED_ROTATION_ACCEL_SCALE on purpose; see handDragGainScale().
 const POSITION_GAIN_ZOOM_MIN = 0.5;
 const XR_EXIT_HOLD_SECONDS = 1.5;
-const DESKTOP_SPHERE_POINTER_RADIANS_PER_PIXEL = 0.006;
 // The desktop drag's scale (metres of hand travel per short screen edge), seeded
 // with the touch value (TOUCH_DRAG_HAND_METERS_PER_SHORT_EDGE) but separate so
 // they can diverge. Normalised to the short edge so "the same drag" is the same
@@ -410,19 +408,6 @@ function readTrackedHandAnchor(source, frame, referenceSpace, outPosition) {
     return false;
   }
   outPosition.copy(_handThumbTip).add(_handIndexTip).multiplyScalar(0.5);
-  return true;
-}
-
-function readJointPosition(hand, frame, referenceSpace, jointName, out) {
-  const joint = hand?.get(jointName);
-  if (!joint) {
-    return false;
-  }
-  const pose = frame.getJointPose(joint, referenceSpace);
-  if (!pose) {
-    return false;
-  }
-  out.set(pose.transform.position.x, pose.transform.position.y, pose.transform.position.z);
   return true;
 }
 
@@ -1517,21 +1502,6 @@ function applyDesktopSphereInput(dt) {
   }
 }
 
-// Legacy paused-only desktop drag. Nothing imports it: the desktop drag goes
-// through the touch grab model (applyDesktopPointerSphereInput below). Kept as
-// the whole of the old behaviour in a few lines, and because the layer-
-// differential invariant guarded by scripts/xr_hand_gestures.test.mjs is
-// expressed through its callee.
-function applyDesktopSpherePointerDelta(deltaX, deltaY) {
-  if (renderer.xr.isPresenting || state.appState !== AppState.INSIDE_SPHERE || !state.sphereRotationPaused) {
-    return false;
-  }
-  return applySpherePointerRotation(
-    -deltaY * DESKTOP_SPHERE_POINTER_RADIANS_PER_PIXEL,
-    -deltaX * DESKTOP_SPHERE_POINTER_RADIANS_PER_PIXEL
-  );
-}
-
 // Which panel a flat tap or click means. One helper for both pointer paths:
 // click/tap on an image selects that image and its link; with no cursor or tap
 // it falls back to the centre image. The fallback is not an error case (a tap on
@@ -1806,9 +1776,7 @@ function applyTrackpadPinchInput() {
 //
 // applySphereGrabRotation() spends every applied delta into the layer
 // differential (SPHERE_MANUAL_LAYER_COUPLING), so a small drag parts the layers a
-// little and a thrown one keeps them turning over each other while it coasts. The
-// older applySpherePointerRotation() zeroes both rotation speeds every frame (no
-// throw, no coast) and needs the sphere paused first.
+// little and a thrown one keeps them turning over each other while it coasts.
 //
 // The chord is structurally unreachable here (two simultaneous pointers needed),
 // but genAiAvailable is passed false anyway and the ring is not driven from this
@@ -2150,12 +2118,10 @@ function applyNonXrGamepadInput(dt) {
 export {
   markUserInput,
   resetTwoHandGesture,
-  readTrackedHandAnchor,
   applyHandDistanceGesture,
   applyHandRotateDrag,
   applyXrControllerInput,
   applyDesktopSphereInput,
-  applyDesktopSpherePointerDelta,
   recordTouchPointerEvent,
   applyTouchSphereInput,
   resetTouchGestures,
@@ -2173,7 +2139,6 @@ export {
   isAltRollActive,
   recordDesktopPointerEvent,
   applyDesktopPointerSphereInput,
-  resetDesktopPointerGestures,
   applyNonXrGamepadInput,
   // Logical VR actions, exported so the DEV bridge drives the same paths the
   // controller pump does (jump-to-sphere in tunnel, pause-rotation in sphere).

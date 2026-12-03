@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "headset": "node scripts/headset.mjs",
     "bakeoff": "node scripts/genai_bakeoff.mjs",
-    "test": "node --test --test-concurrency=1 scripts/*.test.mjs",
+    "test": "node --test --test-concurrency=4 scripts/*.test.mjs",
     "deps:check": "npm audit --omit=dev; npm outdated"
   },
   "dependencies": {

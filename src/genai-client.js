@@ -11,6 +11,25 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Cancels a GenAI request on the server: by job id once the 202 has been read,
+// else by the request id sent with the POST, which the server honours even if
+// the cancel arrives first. keepalive lets it outlive a closing tab.
+function cancelGenAiRequest({ jobId = null, requestId = null, clientId = "", fetchImpl = globalThis.fetch } = {}) {
+  const path = jobId
+    ? `/api/genai/job/${encodeURIComponent(jobId)}`
+    : requestId
+      ? `/api/genai/request/${encodeURIComponent(requestId)}`
+      : null;
+  if (!path) {
+    return;
+  }
+  void fetchImpl(path, {
+    method: "DELETE",
+    keepalive: true,
+    headers: clientId ? { "x-genai-client-id": clientId } : {}
+  }).catch(() => {});
+}
+
 async function pollGenAiJob(jobId, signal, fetchImpl = globalThis.fetch) {
   const response = await fetchImpl(`/api/genai/job/${encodeURIComponent(jobId)}`, { signal });
   const payload = await response.json().catch(() => ({}));
@@ -60,6 +79,7 @@ async function runGenAiJob({
 
 export {
   GENAI_JOB_POLL_MS,
+  cancelGenAiRequest,
   createGenAiClientId,
   pollGenAiJob,
   runGenAiJob,

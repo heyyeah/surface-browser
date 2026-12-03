@@ -11,7 +11,9 @@ import {
   TUNNEL_RUN_START_RING,
   TUNNEL_RUN_RUNWAY_RINGS,
   easeTunnelSpeed,
-  TUNNEL_SPEED_EASE_EPSILON
+  TUNNEL_SPEED_EASE_EPSILON,
+  createPanelLoadCount,
+  stepImageFeed
 } from "../src/tunnel-run.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -142,4 +144,30 @@ test("the speed control still wins once the ease has landed", () => {
   assert.match(body, /state\.tunnelSpeedEasing = !eased\.done/);
   // ...and the exit's own ramp is left alone.
   assert.match(body, /if \(state\.appState === AppState\.EXITING_SPHERE\) \{\s*return;/);
+});
+
+// --- image loads in flight ------------------------------------------------
+
+test("a load from a cleared page does not lower the next page's count", () => {
+  const loads = createPanelLoadCount();
+  const pageA = [loads.begin(), loads.begin(), loads.begin()];
+  loads.reset();
+  const pageB = [loads.begin(), loads.begin(), loads.begin()];
+  assert.equal(loads.pending, 3);
+  // A's loads were queued first, so they resolve while B's are still loading.
+  for (const finish of pageA) finish();
+  assert.equal(loads.pending, 3, "B's three loads are still in flight");
+  assert.equal(stepImageFeed({ progress: 1, ringsPerSecond: 0, dtS: 0, loadsInFlight: loads.pending }).spawn, false);
+  pageB[0]();
+  pageB[0]();
+  assert.equal(loads.pending, 2, "finish is idempotent");
+  pageB[1]();
+  pageB[2]();
+  assert.equal(loads.pending, 0);
+});
+
+test("tunnel.js counts loads only through the generation-aware counter", () => {
+  const tunnel = read("src/tunnel.js");
+  assert.match(tunnel, /const finishLoad = panelLoads\.begin\(\)/);
+  assert.doesNotMatch(tunnel, /pendingTunnelPanelLoads|tunnelPanelGeneration/);
 });

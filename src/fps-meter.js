@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { xrHeadCamera } from "./xr-head-camera.js";
+import { createFlatUiTexture } from "./flat-texture.js";
 
 // `?fps=1`: frames per second and the slowest frame in each half-second, as a
 // corner badge on the page and a head-locked badge in XR. A diagnostic for
@@ -24,10 +25,7 @@ function ensure(scene) {
   canvas.width = WIDTH_PX;
   canvas.height = HEIGHT_PX;
   ctx = canvas.getContext("2d");
-  texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.generateMipmaps = false;
-  texture.minFilter = THREE.LinearFilter;
+  texture = createFlatUiTexture(canvas);
   mesh = new THREE.Mesh(
     new THREE.PlaneGeometry(WIDTH_M, WIDTH_M * HEIGHT_PX / WIDTH_PX),
     new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false })

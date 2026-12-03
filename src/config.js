@@ -235,6 +235,16 @@ export const CAPTURE_KEEP_UI = (() => {
   }
 })();
 
+// `?ball=1`: the images on a real gym ball, seen from outside in passthrough
+// (ball-mode.js). Replaces the tunnel and sphere for the page load.
+export const BALL_MODE = (() => {
+  try {
+    return new URLSearchParams(window.location.search).get("ball") === "1";
+  } catch {
+    return false;
+  }
+})();
+
 // `?passthrough=0` forces the opaque session. By default the session is AR but
 // passthrough itself starts off (state.passthroughOn), so nothing shows the room
 // until the goggles cell is pressed.

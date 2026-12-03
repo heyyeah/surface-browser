@@ -10,6 +10,7 @@
 
 import * as THREE from "three";
 import { textureLoader } from "./scene.js";
+import { proxiedImageUrl } from "./proxied-texture.js";
 import { MAX_STRENGTH, parseStrength } from "./depth-strength.js";
 import { chooseDepthPlacement, parsePlacementOverride } from "./depth-placement.js";
 
@@ -104,12 +105,6 @@ function setEntry(imageUrl, status, texture = null) {
 const queue = [];
 let busy = false;
 
-function proxyUrlFor(imageUrl) {
-  return imageUrl.startsWith("data:image/") || imageUrl.startsWith("/")
-    ? imageUrl
-    : `/api/proxy/image?url=${encodeURIComponent(imageUrl)}`;
-}
-
 // `priority` puts the image at the front: the sphere asks for its panels this way.
 // `blob` is the image's bytes when the caller already has them (the tunnel).
 const blobs = new Map();
@@ -155,7 +150,7 @@ async function imageBytes(imageUrl) {
   }
   // No bytes from the tunnel (a sphere panel cycled in later): the proxy
   // response is cacheable for a day, so this is normally the browser's copy.
-  const image = await fetch(proxyUrlFor(imageUrl));
+  const image = await fetch(proxiedImageUrl(imageUrl));
   return image.ok ? image.blob() : { status: image.status };
 }
 
