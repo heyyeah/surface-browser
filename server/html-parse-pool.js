@@ -22,6 +22,15 @@ function spawn() {
   workerCount += 1;
   // Not a reason to keep the process alive (tests, shutdown).
   worker.unref();
+  // Removed once heard: a standing "message" listener re-refs the worker.
+  const onReady = (reply) => {
+    if (reply?.ready) {
+      worker.off("message", onReady);
+      worker.ready = true;
+      worker.job?.startDeadline();
+    }
+  };
+  worker.on("message", onReady);
   worker.on("error", () => retire(worker, "HTML parse failed"));
   worker.on("exit", () => retire(worker, "HTML parse failed"));
   return worker;
@@ -63,8 +72,13 @@ function pump() {
 
 function run(worker, job) {
   worker.job = job;
-  if (PARSE_DEADLINE_MS) {
-    job.timer = setTimeout(() => retire(worker, "Page HTML took too long to parse"), PARSE_DEADLINE_MS);
+  job.startDeadline = () => {
+    if (PARSE_DEADLINE_MS && !job.timer) {
+      job.timer = setTimeout(() => retire(worker, "Page HTML took too long to parse"), PARSE_DEADLINE_MS);
+    }
+  };
+  if (worker.ready) {
+    job.startDeadline();
   }
   const onMessage = (reply) => {
     if (reply.id !== job.id || worker.job !== job) {
