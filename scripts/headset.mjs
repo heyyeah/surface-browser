@@ -6,11 +6,12 @@
 // page: there is no hot update), and node --watch restarts the API when a file
 // it imports changes (not on the data files it writes under server/). One process serves the page and /api, so ngrok points at it directly.
 //
-// TRUST_PROXY=1 matters: without Vite's proxy in front, every ngrok request
+// TRUST_PROXY matters: without Vite's proxy in front, every ngrok request
 // arrives from 127.0.0.1, and the loopback checks (settings writes, captures,
-// /admin) would wave the whole internet through. Trusting one hop makes req.ip
-// the client ngrok names in X-Forwarded-For; a request from this Mac (no
-// forwarding header) is still local.
+// /admin) would wave the whole internet through. Trusting the loopback hop makes
+// req.ip the client ngrok names in X-Forwarded-For; a request from this Mac (no
+// forwarding header) is still local. "loopback", not "1": with BIND_HOST=0.0.0.0
+// a LAN peer could otherwise send X-Forwarded-For: 127.0.0.1 and be local.
 
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -34,7 +35,7 @@ function startServer() {
       NODE_ENV: "development",
       PORT: port,
       SERVE_STATIC_DIR: outDir,
-      TRUST_PROXY: "1"
+      TRUST_PROXY: "loopback"
     }
   });
   server.on("exit", (code, signal) => {

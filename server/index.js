@@ -146,7 +146,9 @@ const RATE_LIMIT_READ_REQUESTS_PER_WINDOW = parseNonNegativeInteger(
 // remote image and belongs with the expensive routes.
 // XR diag rides the high tier: a headset session posts in bursts, but it must
 // not be unlimited. So does a GenAI cancel: a 429 on one leaves a paid job running.
-const CHEAP_READ_ROUTE = /^\/api\/(?:genai\/(?:job|image|request)\/|proxy\/image|debug\/xr)/;
+// And depth: the tunnel asks for a map per image, which must not spend the budget
+// the next extract needs; its per-client cap (server/depth.js) bounds the cost.
+const CHEAP_READ_ROUTE = /^\/api\/(?:genai\/(?:job|image|request)\/|proxy\/image|debug\/xr|depth(?:$|\?))/;
 // /api/extract's cheerio parse and /api/proxy/image's sharp decode each cost a
 // real chunk of heap per in-flight request, so a burst of scrapes can OOM a small
 // host. This ceiling is global, unlike the per-IP RATE_LIMIT: it protects memory
@@ -305,7 +307,7 @@ app.use(cors(buildCorsOptions()));
 app.use("/api/screenshot", screenshotAuthGate);
 app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || "1mb" }));
 app.use("/api", liveMonitorMiddleware);
-app.use(["/api/extract", "/api/proxy/image", "/api/search/images", "/api/genai", "/api/stt", "/api/debug/xr", "/api/submit"], rateLimitRequests);
+app.use(["/api/extract", "/api/proxy/image", "/api/search/images", "/api/genai", "/api/stt", "/api/debug/xr", "/api/submit", "/api/depth"], rateLimitRequests);
 // Separate pools, so page loads (and the renders inside them, seconds each) can
 // never use up the slots images need.
 const scrapeConcurrencyGuard = createConcurrencyGuard(SCRAPE_CONCURRENCY_MAX, SCRAPE_CONCURRENCY_PER_CLIENT, {
@@ -376,6 +378,7 @@ const depthAssets = mountDepthAssets(app, {
 });
 const depthChoice = resolveDepthProvider(process.env);
 const depthService = createDepthService({
+  clientKey: getSpendClientKey,
   depthUrl: depthChoice.provider === "sidecar" ? depthChoice.url : "",
   backend: depthChoice.provider === "builtin"
     ? createBuiltinBackend({
@@ -386,6 +389,12 @@ const depthService = createDepthService({
     })
     : null
 });
+// Ahead of the route's express.raw, so one client cannot hold many 4 MB uploads
+// in memory at once; depthService then caps its queued jobs per client.
+app.use("/api/depth", createConcurrencyGuard(12, 2, {
+  clientKey: getSpendClientKey,
+  backstopMs: CONCURRENCY_SLOT_BACKSTOP_MS
+}));
 depthService.mount(app);
 
 app.get("/api/health", async (req, res) => {

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Fills a depth assets folder (server/depth-assets.js): the installed
 // onnxruntime-web runtime, copied from node_modules, and the Depth Anything V2
-// Small weights from Hugging Face at a pinned revision. Only what is missing is
-// fetched; a complete folder makes no network request. LFS files are checked
-// against Hugging Face's sha256, every file against its size.
+// Small weights from Hugging Face at the revision in the folder's manifest (the
+// first run records the repo's current one; nothing in source pins it). Only
+// what is missing is fetched; a complete folder makes no network request. LFS
+// files are checked against Hugging Face's sha256, every file against its size.
 //
 //   node scripts/fetch-depth-assets.mjs <dir> [--refresh-model]
 //
@@ -111,6 +112,11 @@ export async function fetchDepthAssets({
   }
   fs.mkdirSync(dir, { recursive: true });
   const manifest = readManifest(dir);
+  // The revision becomes a path below dir: a manifest naming anything else is
+  // ignored (refetched), never followed.
+  if (!/^[0-9a-f]{40}$/.test(String(manifest.revision || ""))) {
+    delete manifest.revision;
+  }
   const result = { copied: [], downloaded: [] };
 
   const ortDir = path.join(dir, "ort", ort.version);

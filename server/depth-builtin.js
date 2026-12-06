@@ -20,6 +20,7 @@ export function createBuiltinBackend({
   localOnly = false,
   localModelPath = null,
   mock = false,
+  mockDelayMs = 0,
   timeoutMs = 120_000
 } = {}) {
   let worker = null;
@@ -44,11 +45,16 @@ export function createBuiltinBackend({
       return worker;
     }
     setState("loading");
-    worker = new Worker(new URL("./depth-worker.js", import.meta.url), {
-      workerData: { model, dtype, maxEdge, localOnly, localModelPath, mock }
+    const self = new Worker(new URL("./depth-worker.js", import.meta.url), {
+      workerData: { model, dtype, maxEdge, localOnly, localModelPath, mock, mockDelayMs }
     });
-    worker.unref();
-    worker.on("message", (message) => {
+    worker = self;
+    self.unref();
+    // A retired worker's late events must not touch its successor's jobs.
+    self.on("message", (message) => {
+      if (worker !== self) {
+        return;
+      }
       if (message.type === "ready") {
         setState("ready");
         return;
@@ -71,10 +77,15 @@ export function createBuiltinBackend({
         job.reject(new Error(message.error || "depth failed"));
       }
     });
-    worker.on("error", (err) => {
-      failAll(err);
+    self.on("error", (err) => {
+      if (worker === self) {
+        failAll(err);
+      }
     });
-    worker.on("exit", () => {
+    self.on("exit", () => {
+      if (worker !== self) {
+        return;
+      }
       worker = null;
       failAll(new Error("depth worker exited"));
       if (state !== "failed") {
@@ -82,6 +93,22 @@ export function createBuiltinBackend({
       }
     });
     return worker;
+  }
+
+  // A timed-out job keeps running in the worker, and the next job would run
+  // beside it (two full decodes at once), so the worker goes and the next job
+  // starts a fresh one.
+  function retireWorker() {
+    const stuck = worker;
+    if (!stuck) {
+      return;
+    }
+    worker = null;
+    failAll(new Error("depth worker restarted"));
+    if (state !== "failed") {
+      setState("idle");
+    }
+    void stuck.terminate();
   }
 
   return {
@@ -100,6 +127,10 @@ export function createBuiltinBackend({
         const timer = setTimeout(() => {
           jobs.delete(id);
           reject(new Error("depth timed out"));
+          // Not while the model loads: that would restart its download.
+          if (state === "ready") {
+            retireWorker();
+          }
         }, timeoutMs);
         jobs.set(id, { resolve, reject, timer });
         const bytes = new Uint8Array(image.buffer.slice(image.byteOffset, image.byteOffset + image.byteLength));

@@ -124,6 +124,97 @@ test("depth service answers 503 once its queue is full", async () => {
   }
 });
 
+async function listen(service) {
+  const app = express();
+  service.mount(app);
+  const server = await new Promise((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+  return {
+    base: `http://127.0.0.1:${server.address().port}`,
+    close: () => new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections();
+    })
+  };
+}
+
+const squarePng = (size, red) => sharp({ create: { width: size, height: size, channels: 3, background: { r: red, g: 0, b: 0 } } }).png().toBuffer();
+
+test("depth service: one client holds at most two jobs, even after it leaves", async () => {
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  const service = createDepthService({
+    depthUrl: "http://sidecar.invalid",
+    maxInFlight: 1,
+    maxQueued: 8,
+    clientKey: (req) => req.get("x-client"),
+    fetchImpl: async () => {
+      await gate;
+      return new Response(DEPTH_PNG, { status: 200 });
+    }
+  });
+  const { base, close } = await listen(service);
+  const post = (client, body, signal) => fetch(`${base}/api/depth`, {
+    method: "POST", headers: { "content-type": "image/png", "x-client": client }, body, signal
+  });
+  try {
+    const images = await Promise.all([1, 2, 3, 4, 5].map((n) => squarePng(16, n)));
+    const leaving = new AbortController();
+    const first = post("a", images[0], leaving.signal).catch(() => null);
+    const second = post("a", images[1], leaving.signal).catch(() => null);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal((await post("a", images[2], AbortSignal.timeout(2000))).status, 503);
+    leaving.abort();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Its jobs are still queued, so leaving frees nothing.
+    assert.equal((await post("a", images[2], AbortSignal.timeout(2000))).status, 503);
+    const other = post("b", images[3]);
+    open();
+    assert.equal((await other).status, 200);
+    await Promise.all([first, second]);
+    assert.equal((await post("a", images[4])).status, 200);
+  } finally {
+    open();
+    await close();
+  }
+});
+
+test("depth service refuses an image over its pixel ceiling before queueing", async () => {
+  let calls = 0;
+  const service = createDepthService({
+    depthUrl: "http://sidecar.invalid",
+    maxPixels: 100 * 100,
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response(DEPTH_PNG, { status: 200 });
+    }
+  });
+  const { base, close } = await listen(service);
+  try {
+    assert.equal((await postDepth(base, await squarePng(101, 1), "image/png")).status, 413);
+    assert.equal(calls, 0);
+    assert.equal((await postDepth(base, await squarePng(100, 1), "image/png")).status, 200);
+  } finally {
+    await close();
+  }
+});
+
+test("built-in backend: a timed-out job retires a loaded worker, not a loading one", async () => {
+  const loading = createBuiltinBackend({ mock: true, maxEdge: 32, timeoutMs: 1 });
+  try {
+    await assert.rejects(loading.compute(OTHER_IMAGE), /timed out/);
+    assert.notEqual(loading.state, "idle");
+  } finally {
+    await loading.close();
+  }
+  const slow = createBuiltinBackend({ mock: true, mockDelayMs: 1000, maxEdge: 32, timeoutMs: 300 });
+  try {
+    await assert.rejects(slow.compute(OTHER_IMAGE), /timed out/);
+    assert.equal(slow.state, "idle");
+  } finally {
+    await slow.close();
+  }
+});
+
 test("?depth= strength parsing", () => {
   assert.equal(parseStrength(""), null);
   assert.equal(parseStrength("?depth=0.2"), 0.2);

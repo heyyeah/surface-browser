@@ -6,12 +6,13 @@ import { parentPort, workerData } from "node:worker_threads";
 import sharp from "sharp";
 import { normalizeDepth } from "../shared/depth-normalize.js";
 
-const { model, dtype, maxEdge, localOnly, localModelPath, mock } = workerData;
+const { model, dtype, maxEdge, localOnly, localModelPath, mock, mockDelayMs } = workerData;
 
 async function loadEstimator() {
   if (mock) {
     // Tests: a left-to-right ramp at the input's size, no model download.
     return async (bytes) => {
+      await new Promise((resolve) => setTimeout(resolve, mockDelayMs || 0));
       const { width, height } = await sharp(bytes).metadata();
       const data = new Float32Array(width * height);
       for (let i = 0; i < data.length; i += 1) {

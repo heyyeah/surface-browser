@@ -73,6 +73,13 @@ export function createDepthService({
   maxBodyBytes = 4 * 1024 * 1024,
   maxInFlight = 1,
   maxQueued = 8,
+  // Jobs one client may have queued or running. Held until the job settles, not
+  // until the client goes: a disconnect does not stop a queued job.
+  maxPerClient = 2,
+  clientKey = null,
+  // Decoded at full size before the model shrinks it: a 64 MP PNG under 1 MB
+  // took the process to 2 GB. Clients send proxied (<= 1024 px) or GenAI images.
+  maxPixels = 2048 * 2048,
   cacheEntries = 200,
   timeoutMs = 20_000,
   fetchImpl = fetch
@@ -82,6 +89,7 @@ export function createDepthService({
   const cache = new Map(); // hash -> png Buffer; Map order is recency
   const pending = new Map(); // hash -> Promise<Buffer>, so a repeat waits instead of queueing
   const waiters = [];
+  const jobsByClient = new Map();
   let active = 0;
   const stats = { hits: 0, computed: 0, busy: 0, failed: 0 };
 
@@ -126,7 +134,7 @@ export function createDepthService({
     }
   }
 
-  async function depthFor(image) {
+  async function depthFor(image, client) {
     const hash = createHash("sha256").update(image).digest("hex");
     const cached = cache.get(hash);
     if (cached) {
@@ -136,7 +144,20 @@ export function createDepthService({
     }
     let job = pending.get(hash);
     if (!job) {
-      job = compute(image).finally(() => pending.delete(hash));
+      const held = jobsByClient.get(client) || 0;
+      if (clientKey && held >= maxPerClient) {
+        throw new DepthBusyError();
+      }
+      jobsByClient.set(client, held + 1);
+      job = compute(image).finally(() => {
+        pending.delete(hash);
+        const left = (jobsByClient.get(client) || 1) - 1;
+        if (left > 0) {
+          jobsByClient.set(client, left);
+        } else {
+          jobsByClient.delete(client);
+        }
+      });
       pending.set(hash, job);
     }
     const png = await job;
@@ -157,8 +178,12 @@ export function createDepthService({
       res.status(415).json({ error: "Unsupported image format" });
       return;
     }
+    if (detected.width * detected.height > maxPixels) {
+      res.status(413).json({ error: "Image too large for a depth map" });
+      return;
+    }
     try {
-      const png = await depthFor(image);
+      const png = await depthFor(image, clientKey ? clientKey(req) : "");
       res.setHeader("content-type", "image/png");
       res.setHeader("content-security-policy", "default-src 'none'; sandbox");
       res.setHeader("cache-control", "no-store");

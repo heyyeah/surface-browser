@@ -193,6 +193,17 @@ test("fetch script refills only the missing file and keeps its revision", async 
   assert.ok(moved.calls.some((url) => url.includes(`/resolve/${REVISION}/onnx/model_fp16.onnx`)));
 });
 
+test("fetch script ignores a manifest revision that is not a commit hash", async () => {
+  const dir = tempDir("sb-fetch-");
+  const ortPackageDir = fakeOrtPackage();
+  const ort = { version: ORT_VERSION, dist: path.join(ortPackageDir, "dist") };
+  const files = Object.fromEntries(DEPTH_MODEL_FILES.map((file) => [file, { size: 1 }]));
+  fs.writeFileSync(path.join(dir, MANIFEST_NAME), JSON.stringify({ revision: "../../escaped", files }));
+  const result = await fetchDepthAssets({ dir, ort, fetchImpl: fakeHuggingFace().fetchImpl, log: () => {} });
+  assert.equal(result.revision, REVISION);
+  assert.equal(fs.existsSync(path.join(dir, "..", "escaped")), false);
+});
+
 test("fetch script rejects a file whose sha256 does not match and leaves nothing", async () => {
   const dir = tempDir("sb-fetch-");
   const ortPackageDir = fakeOrtPackage();
