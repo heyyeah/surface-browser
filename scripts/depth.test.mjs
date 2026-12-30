@@ -338,3 +338,28 @@ test("health names the depth runtime; a dev server serves it from node_modules",
     await server.stop();
   }
 });
+
+test("depth service measures a GIF by its frame, not its declared screen", async () => {
+  let calls = 0;
+  const service = createDepthService({
+    depthUrl: "http://sidecar.invalid",
+    maxPixels: 100 * 100,
+    fetchImpl: async () => {
+      calls += 1;
+      return new Response(DEPTH_PNG, { status: 200 });
+    }
+  });
+  const gif = await sharp({ create: { width: 300, height: 300, channels: 3, background: "red" } }).gif().toBuffer();
+  const lying = Buffer.from(gif);
+  lying.writeUInt16LE(10, 6);
+  lying.writeUInt16LE(10, 8);
+  const honest = await sharp({ create: { width: 50, height: 50, channels: 3, background: "red" } }).gif().toBuffer();
+  const { base, close } = await listen(service);
+  try {
+    assert.equal((await postDepth(base, lying, "image/gif")).status, 413);
+    assert.equal(calls, 0);
+    assert.equal((await postDepth(base, honest, "image/gif")).status, 200);
+  } finally {
+    await close();
+  }
+});

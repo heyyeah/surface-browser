@@ -225,7 +225,7 @@ export function createLiveMonitor({
       return;
     }
     const text = String(event.text ?? "");
-    const entry = { at: now(), ...event, text: text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text };
+    const entry = { at: now(), ...event, text: text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT).toWellFormed()}…` : text.toWellFormed() };
     session.events.push(entry);
     if (session.events.length > MAX_EVENTS_PER_SESSION) {
       session.events.shift();

@@ -563,15 +563,32 @@ export function renderCollectArgs(limit) {
   };
 }
 
-function finishRenderedExtraction(sourceUrl, limit, title, items) {
+// The collector runs among the page's own scripts, so its result is the page
+// author's to forge: copy the known fields only. (A passed-through navigationMode
+// made the client start paid GenAI runs.)
+function renderedItem(raw) {
+  const url = (value) => (typeof value === "string" && value.length <= RENDER_MAX_URL_CHARS ? value : null);
+  const size = (value) => (Number.isFinite(value) && value > 0 ? value : null);
+  const linkUrl = url(raw?.linkUrl);
+  return {
+    imageUrl: raw?.linkUrl && !linkUrl ? null : url(raw?.imageUrl),
+    linkUrl,
+    width: size(raw?.width),
+    height: size(raw?.height),
+    alt: typeof raw?.alt === "string" ? imageLabel(raw.alt.slice(0, RENDER_MAX_TEXT_CHARS)) : ""
+  };
+}
+
+// Exported for tests.
+export function finishRenderedExtraction(sourceUrl, limit, title, items) {
   const sanitized = (Array.isArray(items) ? items : [])
+    .map(renderedItem)
     .filter((item) => isAllowedImageUrl(item.imageUrl))
     .filter((item) => !item.linkUrl || isAllowedLink(item.linkUrl))
     .filter((item) => passesDimensionHeuristic(item.imageUrl, item.linkUrl, item.width, item.height))
-    .slice(0, limit)
-    .map((item) => ({ ...item, alt: imageLabel(item.alt) }));
+    .slice(0, limit);
   return {
-    title: title || sourceUrl,
+    title: (typeof title === "string" && title.slice(0, RENDER_MAX_TEXT_CHARS)) || sourceUrl,
     items: sanitized,
     method: "playwright_fallback"
   };

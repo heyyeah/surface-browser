@@ -9,6 +9,7 @@
 
 import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { minimalChildEnv } from "./env.js";
 
 export class ImageFormatError extends Error {
   constructor(message) {
@@ -221,6 +222,31 @@ export function planProxyImageDownscale(buffer, maxEdgePx = PROXY_IMAGE_MAX_EDGE
   return { resize: true, reason: "oversize", detected };
 }
 
+// A 64 MP 16-bit PNG takes ~730 MB to decode, inside this process. Images over
+// this size decode one at a time, so a few at once cannot reach the memory limit.
+const LARGE_DECODE_PIXELS = 16_000_000;
+let lastLargeDecode = Promise.resolve();
+
+export function decodeInTurn(pixels, decode) {
+  if (pixels <= LARGE_DECODE_PIXELS) {
+    return decode();
+  }
+  const turn = lastLargeDecode.then(decode);
+  lastLargeDecode = turn.catch(() => {});
+  return turn;
+}
+
+// The pixels a decoder will really produce. A GIF's header gives its declared
+// screen, but a frame may be larger and the decoder grows to fit it.
+export async function decodedPixels(buffer, detected) {
+  if (detected.contentType !== "image/gif") {
+    return detected.width * detected.height;
+  }
+  const sharp = await loadSharp();
+  const { width, height } = await sharp(buffer, { limitInputPixels: MAX_IMPORT_PIXELS }).metadata();
+  return width * height;
+}
+
 // Downscale a proxied texture so its long edge is at most `maxEdgePx`. Always
 // resolves: on any failure it returns the input buffer and content type
 // unchanged (rule 1). `resized` says which happened.
@@ -231,7 +257,8 @@ export async function downscaleProxiedImage(buffer, contentType, maxEdgePx = PRO
   }
   try {
     const sharp = await loadSharp();
-    const output = await PROXY_IMAGE_ENCODERS[plan.detected.contentType](
+    const pixels = await decodedPixels(buffer, plan.detected);
+    const output = await decodeInTurn(pixels, () => PROXY_IMAGE_ENCODERS[plan.detected.contentType](
       sharp(buffer, { limitInputPixels: MAX_IMPORT_PIXELS, failOn: "error", animated: false })
         // rotate() before resize() so `inside` measures the post-EXIF shape.
         .rotate()
@@ -241,7 +268,7 @@ export async function downscaleProxiedImage(buffer, contentType, maxEdgePx = PRO
           fit: "inside",
           withoutEnlargement: true
         })
-    ).toBuffer();
+    ).toBuffer());
     return {
       buffer: output,
       contentType: PROXY_IMAGE_OUTPUT_TYPES[plan.detected.contentType],
@@ -315,7 +342,7 @@ export async function rasterizeSvg(buffer, maxEdgePx = PROXY_IMAGE_MAX_EDGE_PX, 
     throw new ImageFormatError("SVG is too large");
   }
   return new Promise((resolve, reject) => {
-    const child = fork(SVG_RENDER_WORKER, [], { serialization: "advanced", execArgv: [], stdio: ["ignore", "ignore", "inherit", "ipc"] });
+    const child = fork(SVG_RENDER_WORKER, [], { env: minimalChildEnv(), serialization: "advanced", execArgv: [], stdio: ["ignore", "ignore", "inherit", "ipc"] });
     let done = false;
     const finish = (err, png) => {
       if (done) {

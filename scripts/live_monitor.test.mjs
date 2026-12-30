@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { normalizeSearchQuery } from "../server/search.js";
 import {
   createLiveMonitor,
   describeEvent,
@@ -226,5 +227,18 @@ test("the query log keeps events for its retention and drops older ones", () => 
     assert.equal(createLiveMonitor({ now }).queries(0), null, "off without a path");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("text cut in the middle of an emoji stays encodable", () => {
+  const { now } = clocked();
+  const monitor = createLiveMonitor({ now });
+  monitor.touch("v");
+  monitor.addEvent("v", { kind: "genai", text: "a".repeat(299) + "\u{1F600}".repeat(5) });
+  assert.doesNotThrow(() => encodeURIComponent(monitor.snapshot().sessions[0].events[0].text));
+  assert.doesNotThrow(() => encodeURIComponent(normalizeSearchQuery(`abc\u{1F600}`, 4)));
+  for (const page of ["queries-review.html", "live-monitor.html"]) {
+    const html = fs.readFileSync(new URL(`../server/${page}`, import.meta.url), "utf8");
+    assert.match(html, /encodeURIComponent\((item|event)\.text\.replace\([^)]*\)\.toWellFormed\(\)\)/);
   }
 });

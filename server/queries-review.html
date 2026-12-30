@@ -58,7 +58,7 @@ function appLink(item) {
   const param = PARAM[item.kind];
   if (!param || !item.text || !appOrigin) return null;
   const link = document.createElement("a");
-  link.href = `${appOrigin}/?${param}=${encodeURIComponent(item.text.replace(/…$/, ""))}`;
+  link.href = `${appOrigin}/?${param}=${encodeURIComponent(item.text.replace(/…$/, "").toWellFormed())}`;
   link.target = "_blank";
   link.rel = "noreferrer";
   link.textContent = item.text;

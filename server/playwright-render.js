@@ -1,4 +1,5 @@
 import { tmpdir } from "node:os";
+import { minimalChildEnv } from "./env.js";
 
 // Headless Chromium for the extract fallback, with Node doing all its networking.
 //
@@ -23,11 +24,8 @@ export const CHROMIUM_LOCKDOWN_ARGS = [
 // keys. On Ubuntu 24.04+ the sandbox needs an AppArmor profile granting userns:
 // Ubuntu's own `chrome` profile for PLAYWRIGHT_CHANNEL=chrome, or
 // deploy/apparmor/playwright-chromium for the bundled build.
-const CHROMIUM_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "FONTCONFIG_PATH", "FONTCONFIG_FILE", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"];
 const chromiumEnv = () => ({
-  ...Object.fromEntries(
-    CHROMIUM_ENV_KEYS.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]])
-  ),
+  ...minimalChildEnv(),
   // Chrome (unlike the bundled headless shell) will not start without a writable
   // HOME, and the service's home is read-only; its /tmp is private.
   ...(process.env.PLAYWRIGHT_CHANNEL ? { HOME: tmpdir() } : {})

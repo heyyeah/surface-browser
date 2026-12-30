@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const DESKTOP = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(DESKTOP, "..");
 const APP = path.join(DESKTOP, "build", "app");
-const RUNTIME_DEPS = ["cheerio", "cors", "dotenv", "express", "mmdb-lib", "sharp", "undici"];
+const RUNTIME_DEPS = ["cors", "dotenv", "express", "mmdb-lib", "parse5", "sharp", "undici"];
 const LOCK = path.join(DESKTOP, "app-lock.json");
 const UPDATER = { "electron-updater": "6.8.11" };
 

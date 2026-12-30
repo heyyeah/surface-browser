@@ -131,7 +131,9 @@ export function normalizeSearchQuery(raw, maxChars = SEARCH_QUERY_MAX_CHARS) {
   return String(raw || "")
     .trim()
     .replace(/\s+/g, " ")
-    .slice(0, maxChars);
+    .slice(0, maxChars)
+    // The cut can halve an emoji, which encodeURIComponent refuses.
+    .toWellFormed();
 }
 
 function buildImageSearchResponse(query, selected, limit) {

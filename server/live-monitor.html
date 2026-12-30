@@ -143,7 +143,7 @@ const APP_PARAM = { page: "url", search: "search", ai: "prompt", vary: "prompt" 
 function appLink(event, origin) {
   const param = APP_PARAM[event.kind];
   if (!param || !event.text || !origin) return event.text || "";
-  return el("a", { href: `${origin}/?${param}=${encodeURIComponent(event.text.replace(/…$/, ""))}`, target: "_blank", rel: "noreferrer" }, event.text);
+  return el("a", { href: `${origin}/?${param}=${encodeURIComponent(event.text.replace(/…$/, "").toWellFormed())}`, target: "_blank", rel: "noreferrer" }, event.text);
 }
 
 function render(data) {

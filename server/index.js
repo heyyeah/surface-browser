@@ -149,7 +149,7 @@ const RATE_LIMIT_READ_REQUESTS_PER_WINDOW = parseNonNegativeInteger(
 // And depth: the tunnel asks for a map per image, which must not spend the budget
 // the next extract needs; its per-client cap (server/depth.js) bounds the cost.
 const CHEAP_READ_ROUTE = /^\/api\/(?:genai\/(?:job|image|request)\/|proxy\/image|debug\/xr|depth(?:$|\?))/;
-// /api/extract's cheerio parse and /api/proxy/image's sharp decode each cost a
+// /api/extract's HTML parse and /api/proxy/image's sharp decode each cost a
 // real chunk of heap per in-flight request, so a burst of scrapes can OOM a small
 // host. This ceiling is global, unlike the per-IP RATE_LIMIT: it protects memory
 // from the sum of all visitors. 4 leaves headroom on 2 vCPU without serialising
@@ -1192,7 +1192,7 @@ function rateLimitRequests(req, res, next) {
 
 // A global concurrency ceiling across /api/extract, /api/proxy/image and the
 // GenAI source import: the three routes that hand an arbitrary remote body to
-// cheerio (full DOM parse) or sharp (native decode/resize), the actual memory
+// parse5 (full DOM parse) or sharp (native decode/resize), the actual memory
 // risk. Unlike RATE_LIMIT above this is not per-IP: a few visitors browsing
 // normally can produce the same burst as one attacker. 0 disables it, as for
 // every *_MAX env in this file.

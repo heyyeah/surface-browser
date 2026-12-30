@@ -131,3 +131,12 @@ export function firstString(...values) {
   }
   return null;
 }
+
+// What a child process that handles untrusted input gets of this process's
+// environment, which holds the provider keys.
+const CHILD_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "FONTCONFIG_PATH", "FONTCONFIG_FILE", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"];
+export function minimalChildEnv() {
+  return Object.fromEntries(
+    CHILD_ENV_KEYS.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]])
+  );
+}

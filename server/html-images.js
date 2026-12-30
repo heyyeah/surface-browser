@@ -1,7 +1,7 @@
 // Finds a page's images in its HTML. Pure and synchronous, so it can run in the
-// parse worker (html-parse-worker.js): parse5 and cheerio are quadratic on deeply
-// nested tags, and a hostile page would otherwise freeze the event loop.
-import { load as loadHtml } from "cheerio";
+// parse process (html-parse-worker.js): a hostile page can cost seconds or a lot of
+// memory, and would otherwise freeze the event loop.
+import { parse } from "parse5";
 import { TINY_DECLARED_EDGE_PX, declaredImageEdge, isPlaceholderImageUrl, isStandInImageSource } from "./image-url-filters.js";
 
 const EXCLUDED_CONTENT_EXTENSIONS = new Set([
@@ -14,51 +14,54 @@ const EXCLUDED_CONTENT_EXTENSIONS = new Set([
 ]);
 
 export function parseHtmlForImages(html, sourceUrl, limit) {
-  const $ = loadHtml(html);
-  const title = $("title").first().text().trim() || sourceUrl;
+  const document = parse(html);
+  const title = (firstTitle(document).trim() || sourceUrl).slice(0, RENDER_MAX_TEXT_CHARS);
   const items = [];
   const seenImages = new Map();
 
-  $("img").each((_, img) => {
+  for (const img of descendants(document)) {
+    if (img.tagName !== "img") {
+      continue;
+    }
     if (items.length >= limit * 3) {
-      return false;
+      break;
     }
 
-    const srcCandidate = pickImageSource($, img);
+    const srcCandidate = pickImageSource(img);
     if (!srcCandidate) {
-      return;
+      continue;
     }
 
     const imageUrl = resolveUrl(srcCandidate, sourceUrl);
     if (!imageUrl || !isAllowedImageUrl(imageUrl)) {
-      return;
+      continue;
     }
 
-    const linkHref = $(img).closest("a").attr("href");
+    const anchor = closestAnchor(img);
+    const linkHref = attr(anchor, "href");
     const resolvedLink = linkHref
       ? resolveUrl(linkHref, sourceUrl)
-      : cardLinkFor($, img, sourceUrl);
+      : cardLinkFor(img, sourceUrl);
     const linkUrl = resolvedLink && isAllowedLink(resolvedLink) ? resolvedLink : null;
-    const width = parseDimension($(img).attr("width"));
-    const height = parseDimension($(img).attr("height"));
+    const width = parseDimension(attr(img, "width"));
+    const height = parseDimension(attr(img, "height"));
 
     if (isDuplicateImageReference(imageUrl, linkUrl, seenImages)) {
-      return;
+      continue;
     }
 
     if (!passesDimensionHeuristic(imageUrl, linkUrl, width, height)) {
-      return;
+      continue;
     }
 
-    const anchor = $(img).closest("a");
     items.push({
       imageUrl,
       linkUrl,
       width,
       height,
-      alt: imageLabel($(img).attr("alt") || anchor.attr("title") || anchor.attr("aria-label"))
+      alt: imageLabel(attr(img, "alt") || attr(anchor, "title") || attr(anchor, "aria-label"))
     });
-  });
+  }
 
   return { title, items: items.slice(0, limit) };
 }
@@ -68,9 +71,10 @@ export function parseHtmlForImages(html, sourceUrl, limit) {
 // though clicking it follows the story. Walk up a few levels to the nearest
 // container holding exactly one distinct link and use it; a container with
 // several different links is a list of stories, not a card, so the walk stops
-// there. Mirrored in extractViaPlaywright().
+// there. Links inside a <template> are not on the page, so they do not count.
+// Mirrored in extractViaPlaywright().
 export const CARD_LINK_MAX_DEPTH = 4;
-// What a render may hand back per string. Longer URLs are dropped, not cut: a
+// What a page, parsed or rendered, may hand back per string. Longer URLs are dropped, not cut: a
 // cut URL would fetch something else.
 export const RENDER_MAX_URL_CHARS = 4096;
 export const RENDER_MAX_TEXT_CHARS = 1000;
@@ -80,35 +84,77 @@ export function imageLabel(text) {
   return String(text || "").replace(/\s+/g, " ").trim().slice(0, 160);
 }
 
-function cardLinkFor($, img, sourceUrl) {
-  let el = $(img).parent();
-  for (let depth = 0; depth < CARD_LINK_MAX_DEPTH && el.length; depth += 1) {
-    const links = new Set();
-    el.find("a[href]").each((_, a) => {
-      const href = $(a).attr("href");
-      if (href && !href.startsWith("#")) {
-        const resolved = resolveUrl(href, sourceUrl);
-        if (resolved) {
-          links.add(resolved);
-        }
+function cardLinkFor(img, sourceUrl) {
+  let el = parentElement(img);
+  for (let depth = 0; depth < CARD_LINK_MAX_DEPTH && el; depth += 1) {
+    let link = null;
+    for (const node of descendants(el, { templates: false })) {
+      const href = node.tagName === "a" ? attr(node, "href") : null;
+      const resolved = href && !href.startsWith("#") ? resolveUrl(href, sourceUrl) : null;
+      if (resolved && link && resolved !== link) {
+        return null;
       }
-    });
-    if (links.size === 1) {
-      return links.values().next().value;
+      link = resolved || link;
     }
-    if (links.size > 1) {
-      return null;
+    if (link) {
+      return link;
     }
-    el = el.parent();
+    el = parentElement(el);
   }
   return null;
 }
 
+// Every node under root, in document order. A stack, not recursion: a page can nest
+// deeper than the call stack. parse5 keeps a <template>'s contents in .content.
+function* descendants(root, { templates = true } = {}) {
+  const stack = [root];
+  while (stack.length) {
+    const node = stack.pop();
+    if (node !== root) {
+      yield node;
+    }
+    const children = ((templates && node.content) || node).childNodes || [];
+    for (let i = children.length - 1; i >= 0; i -= 1) {
+      stack.push(children[i]);
+    }
+  }
+}
+
+function parentElement(node) {
+  return node.parentNode?.tagName ? node.parentNode : null;
+}
+
+function closestAnchor(node) {
+  let el = parentElement(node);
+  while (el && el.tagName !== "a") {
+    el = parentElement(el);
+  }
+  return el;
+}
+
+// Also finds SVG's xlink:href, which parse5 names "href" with a prefix.
+function attr(node, name) {
+  return node?.attrs.findLast((a) => a.name === name)?.value;
+}
+
+function firstTitle(document) {
+  for (const node of descendants(document)) {
+    if (node.tagName === "title") {
+      let text = "";
+      for (const child of descendants(node)) {
+        text += child.nodeName === "#text" ? child.value : "";
+      }
+      return text;
+    }
+  }
+  return "";
+}
+
 // Lazy-loading pages put a stand-in (a grey PNG, a 1px GIF, a data: URI) in
 // `src` and the real image in data-src or srcset, so a stand-in loses to them.
-function pickImageSource($, img) {
-  const srcSet = $(img).attr("srcset");
-  const candidates = [$(img).attr("src"), $(img).attr("data-src"), srcSet?.split(",")[0]?.trim().split(" ")[0]]
+function pickImageSource(img) {
+  const srcSet = attr(img, "srcset");
+  const candidates = [attr(img, "src"), attr(img, "data-src"), srcSet?.split(",")[0]?.trim().split(" ")[0]]
     .map((value) => value?.trim())
     .filter(Boolean);
   return candidates.find((value) => !isStandInImageSource(value)) || candidates[0] || null;
@@ -126,11 +172,12 @@ export function parseDimension(value) {
 }
 
 function resolveUrl(candidate, baseUrl) {
-  if (!candidate) {
+  if (!candidate || candidate.length > RENDER_MAX_URL_CHARS) {
     return null;
   }
   try {
-    return new URL(candidate, baseUrl).toString();
+    const url = new URL(candidate, baseUrl).toString();
+    return url.length > RENDER_MAX_URL_CHARS ? null : url;
   } catch {
     return null;
   }

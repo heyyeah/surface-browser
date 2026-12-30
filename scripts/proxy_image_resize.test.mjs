@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import sharp from "sharp";
 import {
+  decodeInTurn,
   detectRasterImage,
   downscaleProxiedImage,
   looksLikeSvg,
@@ -29,6 +30,7 @@ import {
   rasterizeSvg,
   sanitizeSvg
 } from "../server/images.js";
+import { minimalChildEnv } from "../server/env.js";
 
 const CAP = PROXY_IMAGE_MAX_EDGE_PX;
 
@@ -350,4 +352,45 @@ test("a hostile SVG is sanitised off the main thread", async () => {
     clearInterval(ticker);
   }
   assert.ok(worstGapMs < 250, `event loop blocked for ${Math.round(worstGapMs)} ms`);
+});
+
+test("an SVG whose drawing needs gigabytes is stopped; a filtered one is drawn", async () => {
+  const svg = (body, filter) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><filter id="f">${filter}</filter>${body}</svg>`);
+  const rect = '<rect width="900" height="900" filter="url(#f)"/>';
+  // Every named result is kept: 400 of these reached 1.7 GB in 0.2 s.
+  const floods = Array.from({ length: 800 }, (_, i) => `<feFlood result="r${i}"/>`).join("");
+  await assert.rejects(rasterizeSvg(svg(rect, floods)), /too much memory/);
+  const shadow = '<feDropShadow dx="4" dy="4" stdDeviation="6"/>';
+  assert.ok(detectRasterImage(await rasterizeSvg(svg(rect, shadow))));
+});
+
+test("the SVG child gets none of the server's keys", () => {
+  process.env.FAL_KEY = "secret";
+  try {
+    assert.equal(minimalChildEnv().FAL_KEY, undefined);
+    assert.equal(minimalChildEnv().PATH, process.env.PATH);
+  } finally {
+    delete process.env.FAL_KEY;
+  }
+  assert.match(fs.readFileSync(new URL("../server/images.js", import.meta.url), "utf8"), /fork\(SVG_RENDER_WORKER, \[\], \{ env: minimalChildEnv\(\)/);
+});
+
+test("large images decode one at a time; small ones do not wait", async () => {
+  const running = [];
+  let most = 0;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const large = () => decodeInTurn(20_000_000, async () => {
+    running.push(1);
+    most = Math.max(most, running.length);
+    await gate;
+    running.pop();
+  });
+  const failed = decodeInTurn(20_000_000, async () => { throw new Error("bad image"); });
+  const both = [large(), large()];
+  await assert.rejects(failed, /bad image/);
+  assert.equal(await decodeInTurn(2_000_000, async () => "small"), "small");
+  release();
+  await Promise.all(both);
+  assert.equal(most, 1);
 });

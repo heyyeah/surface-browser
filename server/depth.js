@@ -12,7 +12,7 @@
 
 import { createHash } from "node:crypto";
 import express from "express";
-import { detectRasterImage } from "./images.js";
+import { decodedPixels, detectRasterImage } from "./images.js";
 
 // Which backend serves /api/depth:
 //   DEPTH_PROVIDER=builtin|sidecar|off wins;
@@ -169,8 +169,10 @@ export function createDepthService({
   async function handle(req, res) {
     const image = Buffer.isBuffer(req.body) ? req.body : null;
     let detected = null;
+    let pixels = 0;
     try {
       detected = image ? detectRasterImage(image) : null;
+      pixels = detected ? await decodedPixels(image, detected) : 0;
     } catch {
       detected = null;
     }
@@ -178,7 +180,7 @@ export function createDepthService({
       res.status(415).json({ error: "Unsupported image format" });
       return;
     }
-    if (detected.width * detected.height > maxPixels) {
+    if (pixels > maxPixels) {
       res.status(413).json({ error: "Image too large for a depth map" });
       return;
     }
