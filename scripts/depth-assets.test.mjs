@@ -170,13 +170,13 @@ test("fetch script fills a folder once, then makes no request", async () => {
   const ortPackageDir = fakeOrtPackage();
   const ort = { version: ORT_VERSION, dist: path.join(ortPackageDir, "dist") };
   const hf = fakeHuggingFace();
-  const first = await fetchDepthAssets({ dir, ort, fetchImpl: hf.fetchImpl, log: () => {} });
+  const first = await fetchDepthAssets({ dir, ort, pinned: null, fetchImpl: hf.fetchImpl, log: () => {} });
   assert.equal(first.downloaded.length, DEPTH_MODEL_FILES.length);
   assert.equal(first.copied.length, ORT_FILES.length);
   assert.ok(readDepthAssets(dir), "the server accepts the result");
 
   hf.calls.length = 0;
-  const second = await fetchDepthAssets({ dir, ort, fetchImpl: hf.fetchImpl, log: () => {} });
+  const second = await fetchDepthAssets({ dir, ort, pinned: null, fetchImpl: hf.fetchImpl, log: () => {} });
   assert.deepEqual([second.copied, second.downloaded, hf.calls], [[], [], []]);
 });
 
@@ -184,10 +184,10 @@ test("fetch script refills only the missing file and keeps its revision", async 
   const dir = tempDir("sb-fetch-");
   const ortPackageDir = fakeOrtPackage();
   const ort = { version: ORT_VERSION, dist: path.join(ortPackageDir, "dist") };
-  await fetchDepthAssets({ dir, ort, fetchImpl: fakeHuggingFace().fetchImpl, log: () => {} });
+  await fetchDepthAssets({ dir, ort, pinned: null, fetchImpl: fakeHuggingFace().fetchImpl, log: () => {} });
   fs.rmSync(path.join(dir, "models", REVISION, DEPTH_MODEL_ID, "onnx/model_fp16.onnx"));
   const moved = fakeHuggingFace({ revision: "b".repeat(40) });
-  const result = await fetchDepthAssets({ dir, ort, fetchImpl: moved.fetchImpl, log: () => {} });
+  const result = await fetchDepthAssets({ dir, ort, pinned: null, fetchImpl: moved.fetchImpl, log: () => {} });
   assert.deepEqual(result.downloaded, ["onnx/model_fp16.onnx"]);
   assert.equal(result.revision, REVISION);
   assert.ok(moved.calls.some((url) => url.includes(`/resolve/${REVISION}/onnx/model_fp16.onnx`)));
@@ -199,7 +199,7 @@ test("fetch script ignores a manifest revision that is not a commit hash", async
   const ort = { version: ORT_VERSION, dist: path.join(ortPackageDir, "dist") };
   const files = Object.fromEntries(DEPTH_MODEL_FILES.map((file) => [file, { size: 1 }]));
   fs.writeFileSync(path.join(dir, MANIFEST_NAME), JSON.stringify({ revision: "../../escaped", files }));
-  const result = await fetchDepthAssets({ dir, ort, fetchImpl: fakeHuggingFace().fetchImpl, log: () => {} });
+  const result = await fetchDepthAssets({ dir, ort, pinned: null, fetchImpl: fakeHuggingFace().fetchImpl, log: () => {} });
   assert.equal(result.revision, REVISION);
   assert.equal(fs.existsSync(path.join(dir, "..", "escaped")), false);
 });
@@ -209,7 +209,7 @@ test("fetch script rejects a file whose sha256 does not match and leaves nothing
   const ortPackageDir = fakeOrtPackage();
   const ort = { version: ORT_VERSION, dist: path.join(ortPackageDir, "dist") };
   await assert.rejects(
-    fetchDepthAssets({ dir, ort, fetchImpl: fakeHuggingFace({ corrupt: "onnx/model.onnx" }).fetchImpl, log: () => {} }),
+    fetchDepthAssets({ dir, ort, pinned: null, fetchImpl: fakeHuggingFace({ corrupt: "onnx/model.onnx" }).fetchImpl, log: () => {} }),
     /sha256/
   );
   const target = path.join(dir, "models", REVISION, DEPTH_MODEL_ID, "onnx/model.onnx");

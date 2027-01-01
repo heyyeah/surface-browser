@@ -6,11 +6,12 @@
 // Pages that need JavaScript render in a hidden Electron window instead of
 // Playwright (page-renderer.mjs).
 
-import { app, BrowserWindow, ipcMain, Menu, shell } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, net as electronNet, session, shell } from "electron";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { setupDepthModel } from "./depth-model.mjs";
 import { createElectronPageRenderer } from "./page-renderer.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -63,6 +64,10 @@ function waitForPort(port, timeoutMs = 15000) {
   });
 }
 
+function depthModelRoot() {
+  return path.join(app.getPath("userData"), "depth-model");
+}
+
 // Every file the server writes goes under the app's data folder: inside the app
 // bundle nothing is writable. A .env in that folder configures the app the way
 // one does a local web install (keys, providers); the settings panel works too.
@@ -95,6 +100,9 @@ async function configureServerEnv(port) {
     PORT: String(port),
     BIND_HOST: "127.0.0.1",
     SERVE_STATIC_DIR: path.join(ROOT, "dist"),
+    DEPTH_APP_MODEL_ROOT: depthModelRoot(),
+    // From the repo it is node_modules/onnxruntime-web, the server's default.
+    DEPTH_APP_RUNTIME_DIR: ROOT === HERE ? path.join(HERE, "depth-runtime") : "",
     PLAYWRIGHT_ENABLED: "1"
   });
 }
@@ -213,6 +221,19 @@ ipcMain.on("update-download", async (event) => {
   }
 });
 
+async function startDepthModel() {
+  setupDepthModel({
+    ipcMain,
+    model: await importFrom("server/depth-model.js"),
+    root: depthModelRoot(),
+    // Chromium's network stack, for the system's proxy settings; uncached, or it
+    // keeps a second copy of the weights.
+    fetchImpl: (url, options) => electronNet.fetch(url, { ...options, credentials: "omit", cache: "no-store" }),
+    isTrusted: fromMainWindow,
+    send: (channel, data) => mainWindow?.webContents.send(channel, data)
+  });
+}
+
 function getUpdater() {
   updaterPromise ??= import("electron-updater").then(({ default: updater }) => {
     const { autoUpdater } = updater;
@@ -325,6 +346,10 @@ app.on("window-all-closed", () => {
 
 app.whenReady().then(async () => {
   origin = await startServer();
+  await startDepthModel();
+  // Keyed by origin, and the port changes at every launch: earlier entries are
+  // never used again, and the depth runtime alone adds 17 MB each time.
+  await session.defaultSession.clearCodeCaches({}).catch(() => {});
   buildMenu();
   createWindow();
   void checkForUpdates();

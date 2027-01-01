@@ -31,3 +31,12 @@ export function chooseDepthPlacement({ override = null, userAgent = "", hasWebGp
   }
   return serverAvailable ? "server" : local;
 }
+
+// How this browser would run the model: { device, dtype }. fp16 is half the size
+// of fp32 but needs shader-f16; q8 is the fastest on a CPU.
+export async function detectLocalModel(gpu) {
+  const adapter = await Promise.resolve(gpu?.requestAdapter?.()).catch(() => null);
+  return adapter
+    ? { device: "webgpu", dtype: adapter.features?.has("shader-f16") ? "fp16" : "fp32" }
+    : { device: "wasm", dtype: "q8" };
+}

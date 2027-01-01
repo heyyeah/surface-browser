@@ -1,23 +1,21 @@
 #!/usr/bin/env node
 // Fills a depth assets folder (server/depth-assets.js): the installed
 // onnxruntime-web runtime, copied from node_modules, and the Depth Anything V2
-// Small weights from Hugging Face at the revision in the folder's manifest (the
-// first run records the repo's current one; nothing in source pins it). Only
-// what is missing is fetched; a complete folder makes no network request. LFS
-// files are checked against Hugging Face's sha256, every file against its size.
+// Small weights from Hugging Face at the revision in the folder's manifest (a
+// new folder gets the one pinned in server/depth-model.js). Only what is missing
+// is fetched, checked against size and sha256; a complete folder makes no
+// network request.
 //
 //   node scripts/fetch-depth-assets.mjs <dir> [--refresh-model]
 //
 // --refresh-model looks up the repo's current revision instead of keeping the
 // one in the manifest.
 
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEPTH_MODEL_FILES, DEPTH_MODEL_ID, MANIFEST_NAME, ORT_FILES, installedOrt } from "../server/depth-assets.js";
-
-const HF = "https://huggingface.co";
+import { DEPTH_MODEL_PIN, HUGGING_FACE, depthModelDir, downloadDepthModel } from "../server/depth-model.js";
 
 function readManifest(dir) {
   try {
@@ -43,7 +41,7 @@ function writeAtomic(file, data) {
 }
 
 async function resolveRevision(fetchImpl) {
-  const response = await fetchImpl(`${HF}/api/models/${DEPTH_MODEL_ID}?blobs=true`);
+  const response = await fetchImpl(`${HUGGING_FACE}/api/models/${DEPTH_MODEL_ID}?blobs=true`);
   if (!response.ok) {
     throw new Error(`Hugging Face model info: HTTP ${response.status}`);
   }
@@ -63,44 +61,11 @@ async function resolveRevision(fetchImpl) {
   return { revision, files };
 }
 
-async function download(fetchImpl, url, target, expected) {
-  const response = await fetchImpl(url);
-  if (!response.ok || !response.body) {
-    throw new Error(`${url}: HTTP ${response.status}`);
-  }
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const tmp = `${target}.part`;
-  const out = fs.openSync(tmp, "w");
-  const hash = createHash("sha256");
-  let size = 0;
-  try {
-    for await (const chunk of response.body) {
-      const bytes = Buffer.from(chunk);
-      size += bytes.length;
-      if (size > expected.size) {
-        throw new Error(`${url}: larger than the ${expected.size} bytes Hugging Face lists`);
-      }
-      hash.update(bytes);
-      fs.writeSync(out, bytes);
-    }
-  } finally {
-    fs.closeSync(out);
-  }
-  if (size !== expected.size) {
-    fs.rmSync(tmp, { force: true });
-    throw new Error(`${url}: ${size} bytes, expected ${expected.size}`);
-  }
-  if (expected.sha256 && hash.digest("hex") !== expected.sha256) {
-    fs.rmSync(tmp, { force: true });
-    throw new Error(`${url}: sha256 does not match Hugging Face's`);
-  }
-  fs.renameSync(tmp, target);
-}
-
 export async function fetchDepthAssets({
   dir,
   ort = installedOrt(),
   fetchImpl = fetch,
+  pinned = DEPTH_MODEL_PIN,
   refreshModel = false,
   log = (line) => console.log(line)
 }) {
@@ -131,26 +96,20 @@ export async function fetchDepthAssets({
     }
   }
 
-  const modelFolder = (revision) => path.join(dir, "models", revision, DEPTH_MODEL_ID);
-  const haveAll = (revision, files) => DEPTH_MODEL_FILES.every((file) => sizeOf(path.join(modelFolder(revision), file)) === files?.[file]?.size);
+  const haveAll = (revision, files) => DEPTH_MODEL_FILES.every((file) => sizeOf(path.join(depthModelDir(dir, revision), file)) === files?.[file]?.size);
   let { revision, files } = manifest;
   if (refreshModel || !revision || !files || !haveAll(revision, files)) {
     // Keep the manifest's revision unless asked to move; it only needs filling.
-    const latest = await resolveRevision(fetchImpl);
     if (refreshModel || !revision || !files) {
-      ({ revision, files } = latest);
-    } else if (latest.revision !== revision) {
-      log(`Keeping revision ${revision} (Hugging Face is at ${latest.revision}; --refresh-model to move)`);
+      ({ revision, files } = refreshModel || !pinned ? await resolveRevision(fetchImpl) : pinned);
     }
-    for (const file of DEPTH_MODEL_FILES) {
-      const target = path.join(modelFolder(revision), file);
-      if (sizeOf(target) === files[file].size) {
-        continue;
-      }
-      log(`Downloading ${DEPTH_MODEL_ID}/${file} (${(files[file].size / 1e6).toFixed(1)} MB)`);
-      await download(fetchImpl, `${HF}/${DEPTH_MODEL_ID}/resolve/${revision}/${file}`, target, files[file]);
-      result.downloaded.push(file);
-    }
+    result.downloaded = await downloadDepthModel({
+      root: dir,
+      names: DEPTH_MODEL_FILES,
+      pin: { revision, files },
+      fetchImpl,
+      onFile: (name, size) => log(`Downloading ${DEPTH_MODEL_ID}/${name} (${(size / 1e6).toFixed(1)} MB)`)
+    });
   }
 
   writeAtomic(path.join(dir, MANIFEST_NAME), `${JSON.stringify({ model: DEPTH_MODEL_ID, revision, files, ortVersion: ort.version }, null, 2)}\n`);

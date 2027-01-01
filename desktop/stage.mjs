@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ORT_FILES, installedOrt } from "../server/depth-assets.js";
 
 const DESKTOP = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(DESKTOP, "..");
@@ -33,9 +34,22 @@ for (const rel of tracked) {
   fs.copyFileSync(path.join(WEB, rel), path.join(APP, rel));
 }
 fs.cpSync(path.join(WEB, "dist"), path.join(APP, "dist"), { recursive: true });
-for (const file of ["main.mjs", "page-renderer.mjs", "preload.cjs"]) {
+for (const file of ["main.mjs", "depth-model.mjs", "page-renderer.mjs", "preload.cjs"]) {
   fs.copyFileSync(path.join(DESKTOP, file), path.join(APP, file));
 }
+
+// The runtime for in-app depth maps, laid out like its npm package
+// (installedOrt reads it). The weights are downloaded on request.
+const ort = installedOrt();
+if (!ort) {
+  throw new Error("onnxruntime-web is missing: run npm ci in the web build first");
+}
+const RUNTIME = path.join(APP, "depth-runtime");
+fs.mkdirSync(path.join(RUNTIME, "dist"), { recursive: true });
+for (const file of ORT_FILES) {
+  fs.copyFileSync(path.join(ort.dist, file), path.join(RUNTIME, "dist", file));
+}
+fs.writeFileSync(path.join(RUNTIME, "package.json"), JSON.stringify({ name: "depth-runtime", version: ort.version }));
 
 const dependencies = { ...UPDATER };
 for (const name of RUNTIME_DEPS) {

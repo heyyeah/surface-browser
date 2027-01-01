@@ -12,7 +12,7 @@ import * as THREE from "three";
 import { textureLoader } from "./scene.js";
 import { proxiedImageUrl } from "./proxied-texture.js";
 import { MAX_STRENGTH, parseStrength } from "./depth-strength.js";
-import { chooseDepthPlacement, parsePlacementOverride } from "./depth-placement.js";
+import { chooseDepthPlacement, detectLocalModel, parsePlacementOverride } from "./depth-placement.js";
 
 const STRENGTH_STEP = 0.05;
 const CACHE_MAX = 64;
@@ -237,11 +237,14 @@ async function probe() {
     const serverStrength = Number(health?.depth?.strength);
     strength = urlStrength ?? (Number.isFinite(serverStrength) ? serverStrength : 0);
     serverAvailable = Boolean(health?.depth?.enabled);
-    localAssets = health?.depth?.assets?.ort ? health.depth.assets : null;
+    const assets = health?.depth?.assets?.ort ? health.depth.assets : null;
+    // The desktop app has only the precision it downloaded.
+    const local = assets?.dtypes ? await detectLocalModel(navigator.gpu) : null;
+    localAssets = !local || assets.dtypes.includes(local.dtype) ? assets : null;
     setPlacement(chooseDepthPlacement({
       override: parsePlacementOverride(globalThis.location?.search || ""),
       userAgent: navigator.userAgent || "",
-      hasWebGpu: Boolean(navigator.gpu),
+      hasWebGpu: local ? local.device === "webgpu" : Boolean(navigator.gpu),
       serverAvailable,
       localAvailable: Boolean(localAssets)
     }));
@@ -271,6 +274,16 @@ async function probe() {
 }
 if (requested) {
   probe();
+}
+
+// Asks the server again, after the desktop app has downloaded the model.
+async function refreshDepth() {
+  if (!requested || availability === "probing") {
+    return;
+  }
+  localEstimator = null;
+  setAvailability("probing");
+  await probe();
 }
 
 // Panels built while the probe is still out get no relief; it answers long
@@ -352,6 +365,7 @@ function dropQueuedLocalDepth() {
 export {
   dropQueuedLocalDepth,
   depthRequested,
+  refreshDepth,
   getDepthPlacement,
   requestDepth,
   getDepthTexture,

@@ -236,7 +236,6 @@ registerCaptureHideables(controllerPresenceSlots);
 export {
   setupHandPresence,
   setupControllerPresence,
-  handPresenceSlots,
   controllerPresenceSlots,
   HAND_MODEL_PROFILE,
   XR_INPUT_SLOT_COUNT

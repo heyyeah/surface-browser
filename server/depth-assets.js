@@ -14,8 +14,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEPTH_DTYPES, DEPTH_MODEL_ID, DEPTH_MODEL_PIN, hasDepthModel } from "./depth-model.js";
 
-export const DEPTH_MODEL_ID = "onnx-community/depth-anything-v2-small";
+export { DEPTH_MODEL_ID };
 // fp32 for the server, fp16 for WebGPU, quantized (q8) for the browser's CPU path.
 export const DEPTH_MODEL_FILES = Object.freeze([
   "config.json",
@@ -90,8 +91,8 @@ export function readDepthAssets(dir) {
     : null;
 }
 
-// GET/HEAD only, allowlisted relative paths only, immutable caching.
-function serveFiles(app, prefix, root, allowed) {
+// GET/HEAD only, allowlisted relative paths only.
+function serveFiles(app, prefix, root, allowed, cacheControl = "public, max-age=31536000, immutable") {
   app.use(prefix, (req, res, next) => {
     if (req.method !== "GET" && req.method !== "HEAD") {
       next();
@@ -113,10 +114,10 @@ function serveFiles(app, prefix, root, allowed) {
       res.status(404).json({ error: "Not found" });
       return;
     }
-    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    res.setHeader("Cache-Control", cacheControl);
     res.setHeader("Content-Type", CONTENT_TYPES[path.extname(file)] || "application/octet-stream");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.sendFile(file, { dotfiles: "deny", cacheControl: false, lastModified: true }, (err) => {
+    res.sendFile(relative, { root, dotfiles: "deny", cacheControl: false, lastModified: true }, (err) => {
       if (err && !res.headersSent) {
         res.status(404).json({ error: "Not found" });
       }
@@ -160,4 +161,26 @@ export function mountDepthAssets(app, { assetsDir = "", devFallback = false, ort
     console.warn(`[Surface Browser] DEPTH_ASSETS_DIR=${assetsDir} holds no complete model; run scripts/fetch-depth-assets.mjs.`);
   }
   return info;
+}
+
+// The desktop app: the runtime ships inside it, the weights arrive in modelRoot
+// when the visitor downloads them (desktop/depth-model.mjs), so what is offered
+// is checked per call. Returns health's depth.assets: null until one precision
+// is complete, or the page would fetch the weights from Hugging Face unasked.
+// Nothing is cached: the port, and so the origin, changes at every launch, and
+// each would leave another copy behind.
+export function mountAppDepthAssets(app, { modelRoot, ortPackageDir, pin = DEPTH_MODEL_PIN }) {
+  const ort = installedOrt(ortPackageDir);
+  if (!ort) {
+    console.warn("[Surface Browser] No depth runtime in this build; depth relief is off.");
+    return () => null;
+  }
+  const ortPrefix = `${ASSETS_URL_PREFIX}/ort/${ort.version}`;
+  const modelPrefix = `${ASSETS_URL_PREFIX}/models/${pin.revision}`;
+  serveFiles(app, ortPrefix, ort.dist, ORT_FILES, "no-store");
+  serveFiles(app, modelPrefix, path.join(modelRoot, "models", pin.revision), DEPTH_MODEL_FILES.map((file) => `${DEPTH_MODEL_ID}/${file}`), "no-store");
+  return () => {
+    const dtypes = DEPTH_DTYPES.filter((dtype) => hasDepthModel(modelRoot, dtype, pin));
+    return dtypes.length ? { ort: `${ortPrefix}/`, models: `${modelPrefix}/`, dtypes, cache: false } : null;
+  };
 }

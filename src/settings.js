@@ -12,6 +12,7 @@
 //   When HIDE_SETTINGS=1 every /api/settings route 404s: no cog button at all.
 
 import { settingsBtn } from "./dom.js";
+import { buildDepthModelRow } from "./desktop-depth.js";
 import { parseVaryModifierTexts, splitVaryModifierEntries } from "../shared/vary-modifiers.js";
 import { GENAI_DEFAULT_ENDPOINTS, GENAI_PROVIDER_ENDPOINT_KEYS, GENAI_PROVIDERS } from "../shared/genai-provider-table.js";
 
@@ -939,8 +940,12 @@ function buildInterfaceSection() {
   section.appendChild(buildField(
     "DEPTH_STRENGTH",
     "Depth relief (0 = off)",
-    "Relief on the selected sphere image, 0–0.5. Needs the depth service (scripts/depth-spike/depth_server.py). Reload the page after changing it."
+    "Relief on the selected sphere image, 0–0.5. Reload the page after changing it."
   ));
+  const depthModelRow = buildDepthModelRow(makeEl);
+  if (depthModelRow) {
+    section.appendChild(depthModelRow);
+  }
   return section;
 }
 

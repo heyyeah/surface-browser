@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { setupStt, isSttEnabled } from "./stt.js";
 import { createDepthService, resolveDepthProvider } from "./depth.js";
 import { createBuiltinBackend } from "./depth-builtin.js";
-import { mountDepthAssets } from "./depth-assets.js";
+import { mountAppDepthAssets, mountDepthAssets } from "./depth-assets.js";
 import { recommendedStepsSummary, recommendedStrengthSummary } from "./model-profiles.js";
 import {
   detectRasterImage,
@@ -376,6 +376,13 @@ const depthAssets = mountDepthAssets(app, {
   assetsDir: process.env.DEPTH_ASSETS_DIR || "",
   devFallback: process.env.NODE_ENV !== "production" && !process.versions.electron
 });
+// The desktop app sets these (desktop/main.mjs); its weights can arrive later.
+const appDepthAssets = process.env.DEPTH_APP_MODEL_ROOT
+  ? mountAppDepthAssets(app, {
+    modelRoot: process.env.DEPTH_APP_MODEL_ROOT,
+    ortPackageDir: process.env.DEPTH_APP_RUNTIME_DIR || undefined
+  })
+  : null;
 const depthChoice = resolveDepthProvider(process.env);
 const depthService = createDepthService({
   clientKey: getSpendClientKey,
@@ -427,7 +434,9 @@ app.get("/api/health", async (req, res) => {
       strength: getNumberSetting("DEPTH_STRENGTH"),
       provider: depthService.provider,
       // Where this browser may load the model itself; null = it may not.
-      assets: depthAssets.ort ? { ort: depthAssets.ort, models: depthAssets.models } : null
+      assets: depthAssets.ort
+        ? { ort: depthAssets.ort, models: depthAssets.models }
+        : appDepthAssets?.() ?? null
     },
     submissions: { enabled: Boolean(SUBMISSIONS_PATH) },
     // Lets a public build skip probing /api/settings, whose 404 reads as an error.

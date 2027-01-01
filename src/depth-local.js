@@ -9,19 +9,13 @@
 // keeps both in its Cache API.
 
 import { normalizeDepth, resampleGray } from "../shared/depth-normalize.js";
+import { detectLocalModel } from "./depth-placement.js";
 
 const MODEL = "onnx-community/depth-anything-v2-small";
 const MAX_EDGE = 512;
 
-async function chooseDtype(device) {
-  if (device !== "webgpu") {
-    return "q8"; // 27 MB; the fastest on a CPU
-  }
-  const adapter = await navigator.gpu?.requestAdapter?.();
-  return adapter?.features?.has("shader-f16") ? "fp16" : "fp32";
-}
-
-// `assets` is health's depth.assets: { ort: URL prefix, models: URL prefix | null }.
+// `assets` is health's depth.assets: { ort: URL prefix, models: URL prefix | null,
+// cache: false when the files are already on this computer (the desktop app) }.
 // Resolves to estimate(blob) -> { data: Uint8Array (rows top first), width, height }.
 export async function createLocalDepthEstimator(device, assets) {
   if (!assets?.ort) {
@@ -39,7 +33,11 @@ export async function createLocalDepthEstimator(device, assets) {
   } else {
     env.allowLocalModels = false;
   }
-  const dtype = await chooseDtype(device);
+  if (assets.cache === false) {
+    env.useBrowserCache = false;
+    env.useWasmCache = false;
+  }
+  const dtype = device === "webgpu" ? (await detectLocalModel(navigator.gpu)).dtype : "q8";
   const estimate = await pipeline("depth-estimation", MODEL, { device, dtype });
   return async (blob) => {
     const image = await RawImage.fromBlob(blob);

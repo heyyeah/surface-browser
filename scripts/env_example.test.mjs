@@ -8,8 +8,8 @@ import fs from "node:fs";
 
 const APP = new URL("../", import.meta.url);
 const read = (rel) => fs.readFileSync(new URL(rel, APP), "utf8");
-// Not settings: the runtime's own, and test hooks.
-const NOT_SETTINGS = new Set(["NODE_ENV", "STT_BUILTIN_TEST_TRANSCRIPT", "DEPTH_BUILTIN_MOCK"]);
+// Not settings: the runtime's own, test hooks, and what the desktop app passes itself.
+const NOT_SETTINGS = new Set(["NODE_ENV", "STT_BUILTIN_TEST_TRANSCRIPT", "DEPTH_BUILTIN_MOCK", "DEPTH_APP_MODEL_ROOT", "DEPTH_APP_RUNTIME_DIR"]);
 
 function serverEnvNames() {
   const names = new Set();

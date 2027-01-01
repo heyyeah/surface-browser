@@ -50,6 +50,13 @@ A `.env` file in that folder is read at start-up, with the same variables as
 `.env.example` in the repository: image search providers, GenAI endpoints and
 keys. Generated images, caches and logs are kept there too.
 
+## Depth relief
+
+Optional: **Settings > Interface > Depth model** downloads Depth Anything V2 Small
+(50 MB, or 99 MB on graphics cards without 16-bit support) from Hugging Face into
+the folder above (`depth-model`). Maps are then computed on this computer. Delete
+that folder to remove it.
+
 ## How it works
 
 `main.mjs` starts the Express server inside the app on a random port, reachable

@@ -69,6 +69,7 @@ Open <http://localhost:5173>. Web addresses work with no keys at all.
   browsers with WebGPU compute their own maps). To keep the runtime and weights
   (about 200 MB) in one folder, run `node scripts/fetch-depth-assets.mjs <folder>`
   and set `DEPTH_ASSETS_DIR` to it. Strength is in Settings; `?depth=0` turns it off.
+  The desktop app offers the download (50–100 MB) in Settings.
 
 `.env.example` lists every setting with its default.
 

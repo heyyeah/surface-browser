@@ -1,7 +1,6 @@
 import "./styles.css";
 import { AppState, SPHERE_EXIT_ACCEL, SPHERE_EXIT_MAX_SPEED } from "./constants.js";
-import { BALL_MODE, DEV_TOOLS_ENABLED, MIC_PREWARM_ENABLED, PASSTHROUGH_ENABLED, SHOW_FPS } from "./config.js";
-import { ballDebugState, onBallSessionEnd, onBallSessionStart, renderBallFrame } from "./ball-mode.js";
+import { DEV_TOOLS_ENABLED, MIC_PREWARM_ENABLED, PASSTHROUGH_ENABLED, SHOW_FPS } from "./config.js";
 import { state } from "./state.js";
 import { easeTunnelSpeed } from "./tunnel-run.js";
 import {
@@ -125,7 +124,7 @@ import {
 } from "./idle-auto-advance.js";
 import { t, initLanguage, setLanguage, getLanguage, SUPPORTED_LANGUAGES, LANGUAGE_NAMES } from "./i18n.js";
 import { createOnboardingState, stepOnboarding, onboardingRowKeys } from "./onboarding.js";
-import { setupHandPresence, setupControllerPresence, handPresenceSlots } from "./hands.js";
+import { setupHandPresence, setupControllerPresence } from "./hands.js";
 import { setWristPanelHand, updateWristLauncher } from "./wristui.js";
 import { tickFpsMeter } from "./fps-meter.js";
 import { updateControllerCallouts } from "./controller-callouts.js";
@@ -988,11 +987,6 @@ function renderFrame() {
   timer.update();
   const dt = Math.min(timer.getDelta(), MAX_FRAME_DT_SECONDS);
 
-  if (BALL_MODE) {
-    renderBallModeFrame(dt);
-    return;
-  }
-
   applyTunnelSpeed(dt);
   state.sphereRotationInputActive = false;
   // Both per-frame claims are cleared before any input runs, so neither survives
@@ -1080,21 +1074,6 @@ function renderFrame() {
   }
   renderer.render(scene, camera);
   updatePerfLabel();
-}
-
-// ?ball=1 replaces the whole tunnel/sphere frame (ball-mode.js).
-function renderBallModeFrame(dt) {
-  renderBallFrame(dt);
-  for (const hand of handPresenceSlots()) {
-    // The ball's own depth-only occluders stand in; the real hands show in
-    // passthrough, so drawn hand models would only cover them.
-    hand.children.forEach((child) => {
-      child.visible = false;
-    });
-  }
-  updateXrDiagnostics();
-  resize();
-  renderer.render(scene, camera);
 }
 
 focusUrlBtn.addEventListener("click", () => {
@@ -1188,22 +1167,11 @@ renderer.xr.addEventListener("sessionstart", () => {
 
 renderer.xr.addEventListener("sessionstart", () => {
   updateVrButtonLabel();
-  if (BALL_MODE) {
-    onBallSessionStart();
-  }
 });
 
 renderer.xr.addEventListener("sessionend", () => {
   updateVrButtonLabel();
-  if (BALL_MODE) {
-    onBallSessionEnd();
-  }
 });
-
-if (BALL_MODE) {
-  // The headless check reads it; nothing in the app does.
-  window.__ballDebug = ballDebugState;
-}
 
 updateVrButtonLabel();
 // Hand-tracking and controller presence models. Must be set up at boot: three
