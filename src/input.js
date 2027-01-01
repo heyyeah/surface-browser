@@ -115,6 +115,7 @@ import {
 import { logXrEvent } from "./xr-diag.js";
 import {
   PivotMode,
+  PIVOT_USES_META,
   pivotEnabled,
   createGripState,
   depthPivot,
@@ -1933,8 +1934,7 @@ function recordAltRollEvent(event, type) {
 // --- Depth spike: Cmd (Mac) / Ctrl + drag tilts the selected image ----------
 //
 // Shift+drag is zoom and Alt+drag is roll, so the pivot takes the platform's
-// command key. Only with ?depth=.
-const PIVOT_USES_META = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || "");
+// command key.
 let depthPivotStroke = null;
 let depthPivotWasActive = false;
 

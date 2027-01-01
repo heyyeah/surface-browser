@@ -15,6 +15,9 @@ export function pivotEnabled(search = globalThis.location?.search || "") {
   return new URLSearchParams(search).get("pivot") !== "0";
 }
 
+// Cmd on a Mac (Ctrl-click is a right click there), Ctrl elsewhere. Help names it too.
+export const PIVOT_USES_META = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || "");
+
 export const PIVOT_MAX_RAD = (25 * Math.PI) / 180;
 export const GRIP_HOLD_SECONDS = 0.3;
 // Desktop drag distance (px) for the full ±25°.

@@ -1,4 +1,5 @@
 import "./styles.css";
+import { PIVOT_USES_META } from "./depth-pivot.js";
 import { AppState, SPHERE_EXIT_ACCEL, SPHERE_EXIT_MAX_SPEED } from "./constants.js";
 import { DEV_TOOLS_ENABLED, MIC_PREWARM_ENABLED, PASSTHROUGH_ENABLED, SHOW_FPS } from "./config.js";
 import { state } from "./state.js";
@@ -666,6 +667,7 @@ function renderShortcutsMenu() {
       [t("key.clickDrag"), t("act.turn")],
       [t("key.clickThrow"), t("act.throw")],
       [t("key.altDrag"), t("act.twist")],
+      [t(PIVOT_USES_META ? "key.cmdDrag" : "key.ctrlDrag"), t("act.tiltImage")],
       [t("key.clickEnter"), t("act.travelSelected")],
       [t("key.space"), t("act.pauseRotation")]
     ];
